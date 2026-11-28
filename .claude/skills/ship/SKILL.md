@@ -103,6 +103,9 @@ numbers, booleans or `@file` references.
 
 The PR body should contain: a summary of the change, the verifier result,
 the review rounds and what was fixed, and any `minor` findings left open.
+It must not contain session IDs or session links. Keep the words
+"git push" / "git commit" out of the PR title: the protect-main hook would
+read the `gh api` call as a push and block it.
 If a PR already exists for this branch, update it instead of creating a new one.
 
 ## 3. Finish
@@ -119,8 +122,13 @@ Run these in order:
 
    ```bash
    gh api -X PUT "repos/<owner>/<repo>/pulls/<n>/merge" -f merge_method=squash \
-     -f commit_title="<title> (#<n>)" --jq .merged
+     -f commit_title="<title> (#<n>)" \
+     -f commit_message="<2-5 line summary of the change>" --jq .merged
    ```
+
+   Always pass `commit_message`. Without it GitHub copies every branch
+   commit message into the squash commit, including WIP messages and any
+   attribution lines. It must not contain session IDs or session links.
 
    This must print `true`. If it fails (for example HTTP 405 "not mergeable"
    or 409 "head branch was modified"), or the merge is blocked by failing
