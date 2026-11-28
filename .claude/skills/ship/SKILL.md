@@ -44,13 +44,68 @@ and ask whether to ship anyway, keep fixing, or stop.
 
 ## 2. Push and open the pull request
 
+All GitHub calls use `gh api` (REST). `gh pr …` is avoided on purpose: it
+uses GraphQL, which is blocked in Claude Code cloud sessions, while `gh api`
+REST calls work both locally and in the cloud.
+
+Each Bash tool call starts a fresh shell, so shell variables do not carry
+over from one command to the next. First run this **one** command, which
+prints the values every later command needs:
+
+```bash
+git remote get-url origin | sed -E 's#/$##; s#\.git$##; s#.*[:/]([^/]+)/([^/]+)$#\1/\2#'; git branch --show-current
+```
+
+It prints `<owner>/<repo>` (e.g. `domantas-tech/exam-forge`) and then
+`<branch>`. In every command below, fill in the literal values printed above
+in place of `<owner>`, `<repo>`, `<branch>` and `<n>`; do not use shell
+variables. The protect-main hook blocks push commands that contain `$`.
+
+Push the branch (if the push stalls on negotiation, retry as
+`git -c push.negotiate=true push -u origin <branch>`):
+
 ```bash
 git push -u origin <branch>
-gh pr create --base main --head <branch> --title "<title>" --body "<body>"
 ```
+
+Write the PR body with the **Write tool** (not a heredoc or `echo` through
+Bash: PR bodies mention main, and the hook may block such commands), into a
+file outside the repo, e.g. `<scratchpad>/pr_body.md` in the session
+scratchpad directory. Then find, create or update the PR with separate
+commands:
+
+1. **Find** an open PR for this branch; this prints its number, or nothing:
+
+   ```bash
+   gh api "repos/<owner>/<repo>/pulls?head=<owner>:<branch>&state=open" --jq '.[0].number // empty'
+   ```
+
+2. If it printed nothing, **create** the PR. This prints the PR number, then
+   its URL; read the PR number `<n>` from this output:
+
+   ```bash
+   gh api "repos/<owner>/<repo>/pulls" -f title="<title>" -f head="<branch>" -f base=main \
+     -f body="$(cat <scratchpad>/pr_body.md)" --jq '.number, .html_url'
+   ```
+
+3. If it printed a number `<n>`, **update** that PR instead of creating a new
+   one:
+
+   ```bash
+   gh api -X PATCH "repos/<owner>/<repo>/pulls/<n>" -f title="<title>" \
+     -f body="$(cat <scratchpad>/pr_body.md)" --jq .html_url
+   ```
+
+The `$(cat …)` above is allowed: it is in a `gh api` command, not a push.
+Step 3 needs the PR number `<n>`.
+Use `-f` (raw string), not `-F`, so the title and body are never parsed as
+numbers, booleans or `@file` references.
 
 The PR body should contain: a summary of the change, the verifier result,
 the review rounds and what was fixed, and any `minor` findings left open.
+It must not contain session IDs or session links. Keep the words
+"git push" / "git commit" out of the PR title: the protect-main hook would
+read the `gh api` call as a push and block it.
 If a PR already exists for this branch, update it instead of creating a new one.
 
 ## 3. Finish
@@ -61,15 +116,47 @@ they merge, the next `/feature` will start from the updated `main`
 automatically.
 
 ### Mode `b`
-```bash
-gh pr merge <number> --squash --delete-branch
-git checkout main
-git pull --ff-only origin main
-```
+Run these in order:
+
+1. **Merge** (squash):
+
+   ```bash
+   gh api -X PUT "repos/<owner>/<repo>/pulls/<n>/merge" -f merge_method=squash \
+     -f commit_title="<title> (#<n>)" \
+     -f commit_message="<2-5 line summary of the change>" --jq .merged
+   ```
+
+   Always pass `commit_message`. Without it GitHub copies every branch
+   commit message into the squash commit, including WIP messages and any
+   attribution lines. It must not contain session IDs or session links.
+
+   This must print `true`. If it fails (for example HTTP 405 "not mergeable"
+   or 409 "head branch was modified"), or the merge is blocked by failing
+   checks, conflicts or branch protection, stop and report why — never force
+   it.
+
+2. **Delete the remote branch** (best effort), while still on the feature
+   branch:
+
+   ```bash
+   git push origin --delete <branch>
+   ```
+
+   If this fails, continue anyway and tell the user they can click
+   "Delete branch" on the PR page (give the PR link). Do not use the REST
+   `DELETE repos/<owner>/<repo>/git/refs/...` endpoint; the proxy returns 403 for it.
+
+3. **Update local `main`**:
+
+   ```bash
+   git checkout main
+   git pull --ff-only origin main
+   git branch -D <branch>   # optional: squash merges leave the local branch behind
+   ```
 
 Confirm the merge succeeded, then tell the user: the PR link, that it is
-merged, and that local `main` is up to date. If the merge is blocked (failing
-checks, conflicts, branch protection), stop and report why — do not force it.
+merged, whether the remote branch was deleted, and that local `main` is up to
+date.
 
 ## Never
 

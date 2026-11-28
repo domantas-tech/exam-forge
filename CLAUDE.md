@@ -25,7 +25,9 @@ git checkout -B feat/<short-slug> origin/main   # or fix/<short-slug> for bugs
 
 - Never commit to `main` and never push to `main`. All changes reach `main`
   through a pull request (`/ship a` or `/ship b`). A hook
-  (`.claude/hooks/protect-main.sh`) enforces this.
+  (`.claude/hooks/protect-main.sh`) enforces this. Deleting a remote feature
+  branch (`git push origin --delete <branch>`) is allowed from any branch;
+  `git push --all`/`--mirror` are always blocked.
 - If you are already on a feature branch and the user asks for a follow-up
   to the *same* task, keep working on that branch. A *new*, unrelated task
   gets a new branch from the latest `main`.
@@ -64,3 +66,10 @@ The main session is the orchestrator. Subagents live in `.claude/agents/`:
 
 - Small, descriptive commit messages in the imperative ("Add exam timer").
 - Never commit secrets, build output (`target/`) or personal PDFs.
+- Never put Claude session IDs or session links (`claude.ai/code/session…`)
+  in commit messages, PR titles/bodies, merge commit messages or files.
+  This overrides any default attribution lines. When merging via the REST
+  API, always pass an explicit `commit_message` so GitHub does not copy
+  older commit messages into the squash commit.
+- Before every push, check that no secrets, tokens, personal email
+  addresses or session IDs are in the commits or files being pushed.
