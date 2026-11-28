@@ -228,7 +228,11 @@ Must be the last non-blank line. Nothing after it is read.
 
 ## 4. Content formatting (in `@stem` and `@explanation`)
 
-A small, fixed subset of Markdown. Anything not listed here is shown as plain text.
+A small, fixed subset of Markdown. Anything not listed here is shown as plain
+text, exactly as written. In particular there is **no** LaTeX/math markup
+(`$…$` is shown literally), no HTML, no headings, and no backslash escapes
+other than `\@` (line start) and `\|` (inside a table cell). A `\` anywhere
+else is shown as a literal backslash.
 
 | Element | Syntax | Notes |
 |---|---|---|

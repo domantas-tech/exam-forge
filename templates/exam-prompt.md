@@ -68,6 +68,18 @@ fix the source's mistakes, even ones you notice. Only repair PDF extraction
 damage: rejoin words broken by line-end hyphenation, join lines that were
 wrapped only because of page width, and remove stray page-break text.
 
+ORDER IS CONTENT. Never reorder, merge, or "tidy" anything:
+- statement lists (i., ii., iii. … / 1., 2. … / A., B. …) keep the exact
+  source order. The answer options refer to these numbers, so moving one item
+  changes which answer is correct.
+- table rows, columns, and every single cell keep the exact source position
+  and value. Copy tables cell by cell, left to right, row by row.
+- options keep their source letters.
+
+Keep typography as in the source: en/em dashes (–, —), quotes (“ ” ‘ ’),
+symbols (°, ≤, ®), and capitalization. Do not replace them with ASCII
+look-alikes.
+
 ## OUTPUT FORMAT (EFF version 1)
 
 The file is plain UTF-8 text. A line starting with "@" in column 1 is a
@@ -134,6 +146,13 @@ title: <e.g. Additional questions>
    then the per-option lines. Keep i./ii./iii. statement lines as they are.
 9. Never start a content line with "@". If the text really begins with "@",
    write "\@".
+10. NO other markup. Do not use LaTeX or math notation ($…$, \frac, \ ),
+    HTML, headings (#), code formatting, or backslash escapes. Write formulas
+    exactly as plain text, as in the source:
+    E = (optimistic + 4*most likely + pessimistic)/6
+    Characters like $, *, _ inside normal text are written as-is. The ONLY
+    backslash escapes that exist are "\@" at the start of a line and "\|"
+    inside a table cell.
 
 ### Formatting inside @stem and @explanation
 
@@ -183,6 +202,11 @@ title: <e.g. Additional questions>
    - every table row has the same number of cells
    - every image has a full description
    - no content line starts with "@"
+   - no LaTeX, "$…$" or backslash escapes other than "\@" and "\|"
+   - FIDELITY PASS: go back to the source and compare, for EVERY question
+     that has a statement list or a table, each list item and each table
+     cell against what you wrote, in order. Fix any item that moved or
+     changed. This is the most common and most harmful mistake.
 5. If a question has NO correct answer anywhere in the source, do NOT guess.
    Leave that question out of the file, adjust question_count, and list it in
    the report.
