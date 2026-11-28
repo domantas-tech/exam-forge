@@ -82,6 +82,7 @@ else
 fi
 ```
 
+After creating, set `n` to the PR number it printed; step 3 needs `$n`.
 Use `-f` (raw string), not `-F`, so the title and body are never parsed as
 numbers, booleans or `@file` references.
 
