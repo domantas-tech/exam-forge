@@ -1,18 +1,339 @@
-# Exam PDF Template Specification
+# Exam Forge Format — Specification v1
 
-> **Status: placeholder — to be written.**
->
-> This document will define the exact PDF format that exam-forge accepts.
-> It is the single source of truth for the parser, the tests, the reviewers
-> and the AI prompt template that converts source material (e.g. ISTQB
-> Foundation Level sample questions + answers) into one exam PDF.
+This document defines the **only** file format exam-forge accepts. It is the
+single source of truth for the parser, the tests, the reviewers, and the AI
+conversion prompt (`templates/exam-prompt.md`). If any of those disagree with
+this document, this document wins.
 
-## To be defined
+- Format version: **1**
+- Short name: **EFF** (Exam Forge Format)
+- Full worked example: [`docs/examples/istqb-ctfl-sample-a-excerpt.md`](examples/istqb-ctfl-sample-a-excerpt.md)
 
-- Document structure (title, metadata, sections)
-- How a question is marked (numbering, text, optional images)
-- How answer options are marked (A/B/C/D, multiple correct answers)
-- How the correct answer(s) and explanations are marked
-- Allowed character set / fonts / encoding
-- What makes a file invalid, and the error the app shows for each case
-- Version number of this spec, so files can declare which version they follow
+---
+
+## 1. Why this format looks the way it does
+
+The format was derived from real source material: the ISTQB CTFL v4.0
+Sample Exam A (a *Questions* PDF and a separate *Answers* PDF). That material
+contains everything the format has to cover:
+
+| Found in the source | How EFF handles it |
+|---|---|
+| Numbered questions, including an appendix with IDs like `A1`…`A26` | `@question <id>` with free-form IDs; `@section` groups main vs. additional questions |
+| Point value per question | `points:` property |
+| Options `a)`–`d)`, sometimes `a)`–`e)` | `@options` block, letters `a`, `b`, `c`, … |
+| "Select ONE option" / "Select TWO options" | Derived from the number of letters in `@answer` |
+| Roman-numeral statement lists (i–v) and matching lists (1–4 / A–D) | Kept as plain lines inside `@stem`; line breaks are preserved |
+| Tables (test runs, decision tables, test-case lists) | Pipe tables inside `@stem` |
+| Quoted text (user stories, defect reports) | `> ` quote lines |
+| Diagrams (state-transition diagram) | Image reference + mandatory text description |
+| Correct answer(s) in a separate file / answer-key table | `@answer` line, merged into the same question |
+| Per-option justifications, or free reasoning followed by "Thus: a) … d) …" | `@explanation` block |
+| Learning objective (`FL-1.1.1`) and K-level (`K1`–`K3`) | `lo:` and `k_level:` properties |
+| Cover page, copyright, revision history, table of contents, page headers/footers | **Not** part of the file. The converter drops them. |
+
+The format is plain UTF-8 text with line-based markers. That makes it easy
+for an AI to write, easy for a person to read and fix, and 100% reliable to
+parse.
+
+---
+
+## 2. Packaging — what the user loads into the app
+
+| Package | Contents | When to use |
+|---|---|---|
+| **Single file** | One `.md` file | The exam has no images. This is the normal case. |
+| **Zip package** | One `.zip` containing exactly one `.md` file at its root, plus an `images/` folder | The exam references images. |
+| **PDF (optional)** | The `.md` content saved or printed as a PDF | Supported for convenience. The app extracts the text and parses it the same way. Images are **not** loaded from PDFs; the app shows the image's text description instead and warns the user. |
+
+The recommended file name is `<something>.exam.md`, but any `.md` name works.
+The app detects the format by its first line (see §3.1), not by the file name.
+
+---
+
+## 3. File structure
+
+```
+@exam-forge 1                ← signature line (required, first non-blank line)
+title: …                     ← header properties
+…
+
+@section <id>                ← optional; groups questions
+title: …
+
+@question <id>               ← one block per question
+points: 1
+lo: …
+k_level: …
+@stem
+…question text…
+@options
+a) …
+b) …
+@answer b
+@explanation
+…optional explanation…
+
+@question <id>
+…
+
+@end-exam                    ← required last line
+```
+
+### 3.1 General rules
+
+- Encoding: **UTF-8**. A leading byte-order mark is ignored. Line endings may
+  be LF or CRLF.
+- A **directive** is a line that starts with `@` in the very first column.
+  Directives are lowercase. Nothing else may start with `@` in column 1. If a
+  content line must begin with a literal `@`, write `\@`; the app shows `@`.
+- A **property** is a `key: value` line. Keys are lowercase. Properties may
+  appear only (a) in the header, (b) right after `@section`, or (c) right
+  after `@question`, before `@stem`.
+- Blank lines between blocks are ignored. Blank lines *inside* `@stem` and
+  `@explanation` are paragraph breaks.
+- Leading and trailing whitespace on a property value is trimmed.
+- The first non-blank line must be exactly `@exam-forge 1`. A different
+  version number is rejected with a "made for a newer version" error.
+- The last non-blank line must be exactly `@end-exam`. This catches files
+  that were cut off, for example when an AI ran out of output space.
+
+### 3.2 Header properties
+
+These come straight after the signature line.
+
+| Key | Required | Value | Example |
+|---|---|---|---|
+| `title` | **yes** | Free text, max 200 characters | `ISTQB CTFL v4.0 — Sample Exam A` |
+| `source` | no | Where the content came from, including version or date | `ISTQB CTFL v4.0 Sample Exam A, Questions + Answers v1.7 (2025-04-01)` |
+| `language` | no | Language code (BCP-47) | `en` |
+| `time_limit_minutes` | no | Positive integer | `60` |
+| `pass_percent` | no | Integer 1–100 | `65` |
+| `question_count` | **yes** | Total number of `@question` blocks in the file | `66` |
+| `description` | no | One line of free text | `Official sample exam with 26 additional questions` |
+
+Unknown header keys produce a **warning** (not an error) and are ignored, so
+newer files still open in older app versions.
+
+### 3.3 `@section <id>`
+
+Optional. Groups the questions that follow it, up to the next `@section`.
+Questions before the first `@section` belong to an implicit section `main`.
+
+- `<id>`: letters, digits and `-`, unique in the file (for example `main`, `additional`).
+- Properties:
+
+| Key | Required | Value |
+|---|---|---|
+| `title` | **yes** | Shown in the app, for example `Additional questions` |
+
+The app lets the user practise one section or all of them. The time limit and
+pass mark apply to the first section, which is treated as the "real" exam.
+
+### 3.4 `@question <id>`
+
+- `<id>`: letters, digits and `-`, unique in the whole file. Use the source's
+  numbering (`1`, `2`, … `A1`, `A2`, …).
+- Properties (all optional):
+
+| Key | Value | Default |
+|---|---|---|
+| `points` | Positive integer | `1` |
+| `lo` | Learning objective, free text | — |
+| `k_level` | Knowledge level, free text (for example `K2`) | — |
+| `topic` | Chapter or topic name, free text | — |
+
+- Then, in this order:
+  1. `@stem` — **required**
+  2. `@options` — **required**
+  3. `@answer` — **required**
+  4. `@explanation` — optional
+
+### 3.5 `@stem`
+
+The question text, including any scenario, lists, tables, quotes and images.
+Do **not** include the question number, the point value, or the
+"Select ONE option" instruction; the app adds those itself.
+
+Content uses the formatting rules in §4.
+
+### 3.6 `@options`
+
+One option per line:
+
+```
+a) First option text
+b) Second option text
+```
+
+- Letters are lowercase, start at `a`, and run in order with no gaps.
+- 2 to 10 options.
+- Format: letter, `)`, one space, text. Text must not be empty.
+- An option that is too long for one line may continue on following lines
+  that are indented by at least two spaces. Continuation lines are joined to
+  the option with a single space.
+- Options are plain text with `**bold**` and `*italic*` only (no tables,
+  images or lists).
+
+### 3.7 `@answer <letters>`
+
+A single line, on the same line as the directive:
+
+```
+@answer c
+@answer a, e
+```
+
+- One or more option letters, separated by commas (spaces optional).
+- Every letter must exist in `@options`. No duplicates.
+- Fewer letters than there are options.
+- The number of letters is how many options the user must pick. One letter
+  shows "Select ONE option", two letters shows "Select TWO options", and so on.
+- Scoring: a question earns its `points` only if the user picks **exactly**
+  the correct set. There is no partial credit, which matches the ISTQB rules.
+
+### 3.8 `@explanation`
+
+Optional. Shown after the user answers, or in review mode. Content follows the
+formatting rules in §4.
+
+If you want per-option explanations, start lines with the option letter in the
+same `a) ` form. The app then shows each one next to its option:
+
+```
+@explanation
+a) Is not correct. Estimating the test effort is part of test planning
+b) Is correct. This is an example of defining test conditions
+```
+
+Free reasoning can come first, followed by per-option lines:
+
+```
+@explanation
+E = (optimistic + 4*most likely + pessimistic)/6
+E = (2+(4*11)+14)/6 = 10
+
+Thus:
+a) Is not correct
+b) Is not correct
+c) Is not correct
+d) Is correct
+```
+
+### 3.9 `@end-exam`
+
+Must be the last non-blank line. Nothing after it is read.
+
+---
+
+## 4. Content formatting (in `@stem` and `@explanation`)
+
+A small, fixed subset of Markdown. Anything not listed here is shown as plain text.
+
+| Element | Syntax | Notes |
+|---|---|---|
+| Paragraph | Text lines separated by a blank line | — |
+| Line break | A new line | **Line breaks are kept as written.** The app never re-flows text, so statement lists like `i.`, `ii.`, `1.`, `A.` look exactly as written. |
+| Bullet | `- ` at the start of the line; `  - ` (two spaces) for one nested level | — |
+| Bold / italic | `**bold**`, `*italic*` | — |
+| Quote | `> ` at the start of each line | For quoted scenarios: user stories, defect reports, requirements |
+| Table | Pipe table, see §4.1 | — |
+| Image | `![description](images/file.png)` on its own line, see §4.2 | — |
+| Literal `@` at line start | `\@` | See §3.1 |
+
+### 4.1 Tables
+
+```
+|     | Execution 1 | Execution 2 | Execution 3 |
+|-----|-------------|-------------|-------------|
+| TC1 | (1) Failed  | (4) Passed  | (7) Passed  |
+| TC2 | (2) Passed  | (5) Failed  | (8) Passed  |
+```
+
+- Every row starts and ends with `|`.
+- Row 1 is the header row. Row 2 is the separator: cells made of `-`
+  (optionally with `:` for alignment).
+- Every row has the same number of cells. Cells may be empty.
+- Merged cells are not supported. Write a merged header as one cell followed
+  by empty cells, or put the merged label in the sentence above the table.
+- `|` inside a cell is written as `\|`.
+
+### 4.2 Images
+
+```
+![State transition diagram. States: INIT, DEBUG MODE, IN OPERATION, ON HOLD, OFF. Transitions: INIT --test--> DEBUG MODE; INIT --run--> IN OPERATION; IN OPERATION --error--> DEBUG MODE; DEBUG MODE --done--> OFF; IN OPERATION --pause--> ON HOLD; ON HOLD --resume--> IN OPERATION; ON HOLD --done--> OFF.](images/q23-state-diagram.png)
+```
+
+- Must be on its own line.
+- **The description is required** and must contain all the information needed
+  to answer the question without seeing the picture: every label, value,
+  arrow and connection. The app shows the description when the image file is
+  missing, when the exam was loaded from a PDF, and to screen readers.
+- Path: relative, inside `images/`, no `..`, no absolute paths, no URLs.
+- File types: `.png`, `.jpg`, `.jpeg`. Max 5 MB per image.
+- Recommended name: `q<question-id>-<short-name>.png`, lowercase.
+- Images are allowed in `@stem` and `@explanation`, not in `@options`.
+- If a single-file `.md` exam (no zip) contains image references, the app
+  loads it, shows the descriptions in place of the images, and warns once.
+
+---
+
+## 5. Validation
+
+The app validates the whole file before starting an exam. **Errors** stop
+loading and are all listed together, each with its line number. **Warnings**
+are shown but loading continues.
+
+### 5.1 Errors
+
+| Code | Rule |
+|---|---|
+| E01 | First non-blank line is not `@exam-forge <n>` |
+| E02 | Format version is not supported (higher than this app knows) |
+| E03 | Last non-blank line is not `@end-exam` (file probably truncated) |
+| E04 | Required header property missing (`title`, `question_count`) |
+| E05 | `question_count` does not match the number of `@question` blocks |
+| E06 | Unknown directive (a line starting with `@` that is not listed in §3) |
+| E07 | Duplicate section ID or question ID, or ID with invalid characters |
+| E08 | Question is missing `@stem`, `@options` or `@answer`, or they are out of order |
+| E09 | Empty `@stem` |
+| E10 | Fewer than 2 or more than 10 options, letters not in order, or empty option text |
+| E11 | `@answer` is empty, uses a letter not in `@options`, repeats a letter, or selects every option |
+| E12 | Invalid property value (for example `points: zero`, `pass_percent: 150`) |
+| E13 | Property line in the wrong place (for example inside `@stem`) |
+| E14 | Malformed table (inconsistent cell count or missing separator row) |
+| E15 | Image path is not relative, leaves `images/`, or has an unsupported file type |
+| E16 | Image reference has an empty description |
+| E17 | File is not valid UTF-8, is empty, or is larger than 20 MB |
+| E18 | Zip package does not contain exactly one `.md` file at its root |
+
+### 5.2 Warnings
+
+| Code | Rule |
+|---|---|
+| W01 | Unknown property key (ignored) |
+| W02 | Image file not found in the package; the description is shown instead |
+| W03 | Exam loaded from a PDF or a single `.md` file with image references; descriptions are shown instead |
+| W04 | Section has no questions |
+| W05 | Explanation has per-option lines for letters that do not exist |
+
+---
+
+## 6. Versioning
+
+- The number on the signature line is the format version. This document
+  describes version **1**.
+- Additions that older apps can safely ignore (new optional properties) do
+  not change the version.
+- Anything that changes the meaning of existing files raises the version.
+  The app keeps reading all older versions.
+
+---
+
+## 7. Converting source material
+
+Exams usually arrive as one or two PDFs (questions, and answers with
+justifications). They are converted to EFF with the AI prompt in
+[`templates/exam-prompt.md`](../templates/exam-prompt.md). The prompt
+contains a condensed copy of this spec, so **any change to this document must
+be reflected in the prompt as well.**

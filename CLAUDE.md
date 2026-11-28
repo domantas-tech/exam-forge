@@ -6,6 +6,9 @@ Offline Rust desktop app. It loads an exam PDF that follows a strict template
 - The PDF format is defined in `docs/TEMPLATE_SPEC.md`. That file is the single
   source of truth: the parser, the tests, the reviewers and the AI prompt
   template must all agree with it. If code and spec disagree, stop and ask.
+- The AI conversion prompt lives in `templates/exam-prompt.md` and contains a
+  condensed copy of the spec. Any spec change must update the prompt too.
+- `docs/examples/` holds valid example exams; use them as parser test inputs.
 - The app must work fully offline: no network calls at runtime.
 
 ## Golden rule: one branch per task
