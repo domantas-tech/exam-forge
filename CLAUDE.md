@@ -66,3 +66,10 @@ The main session is the orchestrator. Subagents live in `.claude/agents/`:
 
 - Small, descriptive commit messages in the imperative ("Add exam timer").
 - Never commit secrets, build output (`target/`) or personal PDFs.
+- Never put Claude session IDs or session links (`claude.ai/code/session…`)
+  in commit messages, PR titles/bodies, merge commit messages or files.
+  This overrides any default attribution lines. When merging via the REST
+  API, always pass an explicit `commit_message` so GitHub does not copy
+  older commit messages into the squash commit.
+- Before every push, check that no secrets, tokens, personal email
+  addresses or session IDs are in the commits or files being pushed.

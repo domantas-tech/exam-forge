@@ -48,41 +48,56 @@ All GitHub calls use `gh api` (REST). `gh pr …` is avoided on purpose: it
 uses GraphQL, which is blocked in Claude Code cloud sessions, while `gh api`
 REST calls work both locally and in the cloud.
 
-Repo coordinates:
+Each Bash tool call starts a fresh shell, so shell variables do not carry
+over from one command to the next. First run this **one** command, which
+prints the values every later command needs:
 
 ```bash
-repo="$(git remote get-url origin | sed -E 's#\.git$##; s#.*[:/]([^/]+)/([^/]+)$#\1/\2#')"   # e.g. domantas-tech/exam-forge
-owner="${repo%%/*}"
-branch="$(git branch --show-current)"
+git remote get-url origin | sed -E 's#/$##; s#\.git$##; s#.*[:/]([^/]+)/([^/]+)$#\1/\2#'; git branch --show-current
 ```
+
+It prints `<owner>/<repo>` (e.g. `domantas-tech/exam-forge`) and then
+`<branch>`. In every command below, fill in the literal values printed above
+in place of `<owner>`, `<repo>`, `<branch>` and `<n>`; do not use shell
+variables. The protect-main hook blocks push commands that contain `$`.
 
 Push the branch (if the push stalls on negotiation, retry as
-`git -c push.negotiate=true push -u origin "$branch"`):
+`git -c push.negotiate=true push -u origin <branch>`):
 
 ```bash
-git push -u origin "$branch"
+git push -u origin <branch>
 ```
 
-Write the PR body to a temp file, then create the PR or update the existing
-one:
+Write the PR body with the **Write tool** (not a heredoc or `echo` through
+Bash: PR bodies mention main, and the hook may block such commands), into a
+file outside the repo, e.g. `<scratchpad>/pr_body.md` in the session
+scratchpad directory. Then find, create or update the PR with separate
+commands:
 
-```bash
-body_file="$(mktemp)"   # write the PR body into this file
+1. **Find** an open PR for this branch; this prints its number, or nothing:
 
-n="$(gh api "repos/$repo/pulls?head=$owner:$branch&state=open" --jq '.[0].number // empty')"
+   ```bash
+   gh api "repos/<owner>/<repo>/pulls?head=<owner>:<branch>&state=open" --jq '.[0].number // empty'
+   ```
 
-if [ -z "$n" ]; then
-  # Create: prints the PR number, then its URL.
-  gh api "repos/$repo/pulls" -f title="<title>" -f head="$branch" -f base=main \
-    -f body="$(cat "$body_file")" --jq '.number, .html_url'
-else
-  # Update the existing PR instead of creating a new one.
-  gh api -X PATCH "repos/$repo/pulls/$n" -f title="<title>" \
-    -f body="$(cat "$body_file")" --jq .html_url
-fi
-```
+2. If it printed nothing, **create** the PR. This prints the PR number, then
+   its URL; read the PR number `<n>` from this output:
 
-After creating, set `n` to the PR number it printed; step 3 needs `$n`.
+   ```bash
+   gh api "repos/<owner>/<repo>/pulls" -f title="<title>" -f head="<branch>" -f base=main \
+     -f body="$(cat <scratchpad>/pr_body.md)" --jq '.number, .html_url'
+   ```
+
+3. If it printed a number `<n>`, **update** that PR instead of creating a new
+   one:
+
+   ```bash
+   gh api -X PATCH "repos/<owner>/<repo>/pulls/<n>" -f title="<title>" \
+     -f body="$(cat <scratchpad>/pr_body.md)" --jq .html_url
+   ```
+
+The `$(cat …)` above is allowed: it is in a `gh api` command, not a push.
+Step 3 needs the PR number `<n>`.
 Use `-f` (raw string), not `-F`, so the title and body are never parsed as
 numbers, booleans or `@file` references.
 
@@ -103,8 +118,8 @@ Run these in order:
 1. **Merge** (squash):
 
    ```bash
-   gh api -X PUT "repos/$repo/pulls/$n/merge" -f merge_method=squash \
-     -f commit_title="<title> (#$n)" --jq .merged
+   gh api -X PUT "repos/<owner>/<repo>/pulls/<n>/merge" -f merge_method=squash \
+     -f commit_title="<title> (#<n>)" --jq .merged
    ```
 
    This must print `true`. If it fails (for example HTTP 405 "not mergeable"
@@ -116,19 +131,19 @@ Run these in order:
    branch:
 
    ```bash
-   git push origin --delete "$branch"
+   git push origin --delete <branch>
    ```
 
    If this fails, continue anyway and tell the user they can click
    "Delete branch" on the PR page (give the PR link). Do not use the REST
-   `DELETE repos/$repo/git/refs/...` endpoint; the proxy returns 403 for it.
+   `DELETE repos/<owner>/<repo>/git/refs/...` endpoint; the proxy returns 403 for it.
 
 3. **Update local `main`**:
 
    ```bash
    git checkout main
    git pull --ff-only origin main
-   git branch -D "$branch"   # optional: squash merges leave the local branch behind
+   git branch -D <branch>   # optional: squash merges leave the local branch behind
    ```
 
 Confirm the merge succeeded, then tell the user: the PR link, that it is
