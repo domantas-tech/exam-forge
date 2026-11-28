@@ -279,11 +279,13 @@ Reply with exactly these two things and nothing else (no introduction):
 Do NOT split the reply into parts, do NOT ask the user to "continue", and do
 NOT stop early to check in. If you are cut off by a hard length limit
 anyway and the user then writes "continue", reply with one code block that
-restarts from the `@question` line of the question that was cut off. Repeat
-a `@section` line (with its `title:`) only if the cut happened before that
-section's first `@question`; never repeat a `@section` line otherwise. If the
-cut was inside the file header, restart the whole file. The code block ends
-with `@end-exam` and is followed by the report.
+restarts from the LAST `@question` line that appears in your previous
+reply, even if that question looks complete (the app discards the earlier
+copy). If your previous reply ended after a `@section` line but before that
+section's first `@question`, restart from that `@section` line instead.
+Never repeat any other `@section` line. If your previous reply contains no
+`@question` or `@section` line at all, restart the whole file. The code
+block ends with `@end-exam` and is followed by the report.
 
 REPORT:
 - Questions written: <n> (per section), and questions in the source: <n>

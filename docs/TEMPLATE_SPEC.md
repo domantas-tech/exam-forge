@@ -79,6 +79,17 @@ pasted, the app:
    everything outside them (chat text, reports, "continue") and the fence
    lines themselves are dropped. Each kept line remembers the index of its
    segment.
+   - **Partial directive lines.** A reply can be cut off in the middle of a
+     directive line (for example `@question A12` cut to `@question A1`, or
+     `@section additional` cut to `@sec`). Across the kept lines in order,
+     if a line starting with `@` is a strict prefix of the next line
+     starting with `@`, and no other line starting with `@` lies between
+     them, the earlier (partial) line and every line up to the later one
+     are discarded, with notice W06 ("partial line"). Valid files never
+     match: a `@question` line is always followed by `@stem`, `@options`
+     and `@answer` before the next block, and `@section` and
+     `@exam-forge` lines are never a prefix of the directive that follows
+     them. This runs before step 4.
 4. **Splits at repeated blocks.** Every segment, fenced or not, is split
    just before every `@question <id>` or `@section <id>` line whose ID
    already appeared on an earlier such line, and before every
@@ -461,7 +472,7 @@ are shown but loading continues.
 | W03 | Exam loaded from a PDF or a single `.md` file with image references; descriptions are shown instead |
 | W04 | Section has no questions |
 | W05 | Explanation has per-option lines for letters that do not exist |
-| W06 | Pasted text was cut off and continued; the incomplete copy of the named `@question` / `@section` block or the file header was discarded (§2.1, step 6) |
+| W06 | Pasted text was cut off and continued; the incomplete copy of the named `@question` / `@section` block or the file header was discarded (§2.1, step 6), or a partially written directive line was discarded (§2.1, step 3) |
 | W07 | Non-blank text after `@end-exam` was ignored |
 | W08 | Image reference not alone on its line, or inside a table cell or quote; shown as plain text |
 
