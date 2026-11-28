@@ -42,12 +42,28 @@ parse.
 
 | Package | Contents | When to use |
 |---|---|---|
-| **Single file** | One `.md` file | The exam has no images. This is the normal case. |
+| **Pasted text** | The AI's whole reply, pasted into the app | The normal way to import. The app extracts the EFF text from the reply (see §2.1), validates it, and stores it as a package itself. |
+| **Single file** | One `.md` file | The exam has no images. |
 | **Zip package** | One `.zip` containing exactly one `.md` file at its root, plus an `images/` folder | The exam references images. |
 | **PDF (optional)** | The `.md` content saved or printed as a PDF | Supported for convenience. The app extracts the text and parses it the same way. Images are **not** loaded from PDFs; the app shows the image's text description instead and warns the user. |
 
 The recommended file name is `<something>.exam.md`, but any `.md` name works.
 The app detects the format by its first line (see §3.1), not by the file name.
+
+### 2.1 Extracting EFF from pasted text
+
+AI replies wrap the exam in chat text and code fences, and long exams arrive
+in several parts. When text is pasted, the app:
+
+1. Ignores everything before the first line that is exactly `@exam-forge 1`.
+2. Ignores everything after the last line that is exactly `@end-exam`.
+3. Inside that range, removes lines that are only a code fence (```` ``` ````
+   or ```` ```text ```` etc.) and lines matching `PART <n> of <m>…` that an AI
+   inserts between parts.
+4. Parses the result as a normal EFF file. All validation rules apply.
+
+Images are added afterwards in the app by cropping them from the source PDF;
+they are stored under the file names the image references use.
 
 ---
 

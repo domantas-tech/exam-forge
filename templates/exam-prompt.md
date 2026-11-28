@@ -11,17 +11,26 @@ This prompt turns exam source material (one or two PDFs) into a single
    - **One file** that contains both the questions and the answers.
 3. Copy everything inside the box below and send it as your message.
 4. The AI replies with:
-   - the exam file in one code block, which you save as `<name>.exam.md`
-   - a short report: question counts, any problems, and a list of images to save
-5. **If the report lists images:** take a screenshot of each picture in the
-   source PDF, save it under the file name the report gives, put the
-   screenshots in a folder called `images/` next to the `.exam.md` file, then
-   zip the `.exam.md` file and the `images/` folder together. Load the `.zip`
-   into the app.
-   **If there are no images:** load the `.exam.md` file directly.
-6. **If the exam is long**, the AI may split its answer into parts. Reply
-   `continue` until it says it is finished, then paste the parts into one
-   file in order (no blank part headers, one `@end-exam` at the very end).
+   - the exam in one code block
+   - a short report: question counts, table sizes, any problems, and a list
+     of images
+5. **Copy the AI's whole reply** and paste it into exam-forge
+   (**Import → Paste exam**). The app finds the exam text, checks it, and
+   saves it. You do not need to create any file. (Saving the code block as
+   `<name>.exam.md` and opening it also works.)
+6. **If the report lists images:** in the import screen, choose **Add
+   pictures from PDF**, open the source PDF, go to the page the report names,
+   and drag a box around the picture. The app saves it into the exam.
+   Skipping this is fine: the exam then shows the text description instead.
+7. **Check the review screen.** The app shows every question that has a
+   table or a statement list next to the source PDF page. Compare them. AIs
+   sometimes drop or swap numbers in tables, and the format checks cannot
+   catch that.
+8. **If the exam is long**, the AI may split its answer into parts. Reply
+   `continue` until it says it is finished, then paste all parts into the
+   app together; it joins them.
+
+Until the app exists, save the code block as `<name>.exam.md` by hand.
 
 The format itself is defined in [`docs/TEMPLATE_SPEC.md`](../docs/TEMPLATE_SPEC.md).
 The rules inside the prompt are a condensed copy of it. Keep both in sync.
@@ -74,6 +83,10 @@ ORDER IS CONTENT. Never reorder, merge, or "tidy" anything:
   changes which answer is correct.
 - table rows, columns, and every single cell keep the exact source position
   and value. Copy tables cell by cell, left to right, row by row.
+- before writing any table, COUNT the columns and rows in the source table
+  and write that count down for yourself (e.g. "A20: 8 columns = 1 label +
+  7 estimates, 3 data rows"). Every row you write must have exactly that many
+  cells. Never drop, merge, or invent a cell to make rows fit.
 - options keep their source letters.
 
 Keep typography as in the source: en/em dashes (–, —), quotes (“ ” ‘ ’),
@@ -221,8 +234,12 @@ in the block.
 PART 2: a short report after the code block:
 - Questions written: <n> (per section), and questions in the source: <n>
 - Left out: question IDs and why (or "none")
+- Tables: one line per table, "<question id>: <columns> columns × <rows>
+  rows", counted from the SOURCE (so the user can spot-check them)
 - Issues: answer-key/explanation disagreements, unreadable text, anything
-  uncertain (or "none")
+  uncertain (or "none"). Only report what you can see in the source. Never
+  guess at how the PDF is laid out or explain away a difference; if you are
+  unsure about a value, say "uncertain: <question id>, <what>"
 - Images to save: one line per image, "<file name> — <which picture in the
   source, with page number>" (or "none")
 
