@@ -73,8 +73,9 @@ pasted, the app:
 2. **Unfenced input.** If the pasted text contains no fence lines at all,
    the whole text is one segment. It is split further just before every
    line that is exactly `@question <id>` or `@section <id>` whose ID already
-   appeared earlier, so such a repeated block is still eligible for
-   cut-off recovery (step 5).
+   appeared earlier, and before every `@exam-forge <n>` line after the
+   first, so such a repeated block is still eligible for cut-off recovery
+   (step 5).
 3. **Drops text outside segments.** Only lines inside segments are kept;
    everything outside them (chat text, reports, "continue") and the fence
    lines themselves are dropped. Each kept line remembers the index of its
@@ -88,7 +89,11 @@ pasted, the app:
    truncated segment and a block with the same ID X appears again in a
    later segment, the earlier block and everything after it up to the end
    of that truncated segment are discarded, and the app shows notice W06
-   naming the ID. Any other duplicate ID is still error E07.
+   naming the ID. The same applies to the file header: if a truncated
+   segment contains an `@exam-forge <n>` line and a later segment contains
+   another one, the earlier segment is discarded from its `@exam-forge`
+   line to its end (W06, "file header"). Any other duplicate ID is still
+   error E07.
 6. Parses the result as a normal EFF file. All validation rules apply.
 
 Limitation: leftover chat text inside a segment cannot always be told apart
@@ -183,13 +188,17 @@ newer files still open in older app versions.
 
 Optional. Groups the questions that follow it, up to the next `@section`.
 Questions before the first `@section` belong to an implicit section `main`.
+An explicit `@section main` later in the file is a duplicate (E07), unless
+no questions came before it; in that case it simply names the implicit
+section.
 
-- `<id>`: letters, digits and `-`, unique in the file (for example `main`, `additional`).
+- `<id>`: lowercase letters, digits and `-`, unique in the file (for example
+  `main`, `additional`).
 - Properties:
 
 | Key | Required | Value |
 |---|---|---|
-| `title` | **yes** | Shown in the app, for example `Additional questions` |
+| `title` | **yes** (E04 if missing) | Shown in the app, for example `Additional questions` |
 
 The app lets the user practise one section or all of them. The time limit and
 pass mark apply to the first section, which is treated as the "real" exam.
@@ -198,6 +207,9 @@ pass mark apply to the first section, which is treated as the "real" exam.
 
 - `<id>`: letters, digits and `-`, unique in the whole file. Use the source's
   numbering (`1`, `2`, … `A1`, `A2`, …).
+- IDs are case-sensitive for uniqueness (they are kept and shown exactly as
+  written), but two IDs that differ only in case (for example `a1` and `A1`)
+  are an error (E07), because image file names use the lowercased ID.
 - Properties (all optional):
 
 | Key | Value | Default |
@@ -236,8 +248,11 @@ b) Second option text
 - An option that is too long for one line may continue on following lines
   that are indented by at least two spaces. Continuation lines are joined to
   the option with a single space.
+- Blank lines inside `@options` are ignored. Any other non-blank line that
+  is neither an `x) text` option line nor a continuation line (indented by at
+  least two spaces) is E10.
 - Options are plain text with `**bold**` and `*italic*` only (no tables,
-  images or lists).
+  images or lists). The emphasis and `\*` rules of §4 apply.
 
 ### 3.7 `@answer <letters>`
 
@@ -248,7 +263,10 @@ A single line, on the same line as the directive:
 @answer a, e
 ```
 
-- One or more option letters, separated by commas (spaces optional).
+- One or more lowercase letters `a`–`j`, separated by commas with optional
+  spaces around them: `[a-j](\s*,\s*[a-j])*`. Order does not matter.
+  Uppercase letters, a trailing comma, or letters separated only by spaces
+  (`a e`) are E11.
 - Every letter must exist in `@options`. No duplicates.
 - Fewer letters than there are options.
 - The number of letters is how many options the user must pick. One letter
@@ -263,6 +281,16 @@ formatting rules in §4.
 
 If you want per-option explanations, start lines with the option letter in the
 same `a) ` form. The app then shows each one next to its option:
+
+- A line that starts with `x) `, where `x` is one of this question's option
+  letters, begins that option's explanation.
+- The following lines continue it as long as they are not blank and do not
+  start with another `y) `. A blank line ends it.
+- A line of the same form whose letter (`a`–`j`) is not one of the
+  question's options is shown as ordinary text, with warning W05.
+- Free reasoning lines that happen to start with `a) ` (or another option
+  letter) are treated as per-option lines too. This is an accepted
+  limitation.
 
 ```
 @explanation
@@ -286,7 +314,9 @@ d) Is correct
 
 ### 3.9 `@end-exam`
 
-Must be the last non-blank line. Nothing after it is read.
+Must be the last non-blank line. Nothing after it is read; if non-blank
+text follows it, the app ignores that text and shows warning W07. A file
+without any `@end-exam` line is rejected with E03.
 
 ---
 
@@ -295,15 +325,24 @@ Must be the last non-blank line. Nothing after it is read.
 A small, fixed subset of Markdown. Anything not listed here is shown as plain
 text, exactly as written. In particular there is **no** LaTeX/math markup
 (`$…$` is shown literally), no HTML, no headings, and no backslash escapes
-other than `\@` (line start) and `\|` (inside a table cell). A `\` anywhere
-else is shown as a literal backslash.
+other than `\@` (line start), `\|` (inside a table cell) and `\*` (literal
+`*`, see below). A `\` anywhere else is shown as a literal backslash.
+
+**Emphasis** is recognised strictly. `**x**` (bold) and `*x*` (italic) are
+emphasis only when the opening delimiter is followed by a non-space
+character, the closing delimiter is preceded by a non-space character, and
+both are on the same line. Every other `*` is shown literally, so
+`4*most likely + pessimistic` needs no escaping. Where a `*` would otherwise
+form emphasis, write `\*`: `2\*a\*b` shows `2*a*b`. `\*` is always shown as
+`*` and never opens or closes emphasis.
 
 | Element | Syntax | Notes |
 |---|---|---|
 | Paragraph | Text lines separated by a blank line | — |
 | Line break | A new line | **Line breaks are kept as written.** The app never re-flows text, so statement lists like `i.`, `ii.`, `1.`, `A.` look exactly as written. |
 | Bullet | `- ` at the start of the line; `  - ` (two spaces) for one nested level | — |
-| Bold / italic | `**bold**`, `*italic*` | — |
+| Bold / italic | `**bold**`, `*italic*` | Strict rules, see above |
+| Literal `*` | `\*` | Only needed where the `*` would otherwise form emphasis |
 | Quote | `> ` at the start of each line | For quoted scenarios: user stories, defect reports, requirements |
 | Table | Pipe table, see §4.1 | — |
 | Image | `![description](images/file.png)` on its own line, see §4.2 | — |
@@ -332,13 +371,19 @@ else is shown as a literal backslash.
 ![State transition diagram. States: INIT, DEBUG MODE, IN OPERATION, ON HOLD, OFF. Transitions: INIT --test--> DEBUG MODE; INIT --run--> IN OPERATION; IN OPERATION --error--> DEBUG MODE; DEBUG MODE --done--> OFF; IN OPERATION --pause--> ON HOLD; ON HOLD --resume--> IN OPERATION; ON HOLD --done--> OFF.](images/q23-state-diagram.png)
 ```
 
-- Must be on its own line.
+- Must be alone on its own line. An image reference that is not alone on its
+  line, or that is inside a table cell or a quote, is shown as plain text
+  (warning W08).
+- Syntax: the description ends at the first `]`, so it must not contain
+  `]`. The path is everything between `](` and the final `)` at the end of
+  the line; it must not contain spaces or `)`.
 - **The description is required** and must contain all the information needed
   to answer the question without seeing the picture: every label, value,
   arrow and connection. The app shows the description when the image file is
   missing, when the exam was loaded from a PDF, and to screen readers.
 - Path: relative, inside `images/`, no `..`, no absolute paths, no URLs.
-- File types: `.png`, `.jpg`, `.jpeg`. Max 5 MB per image.
+- File types: `.png`, `.jpg`, `.jpeg` (matched case-insensitively, so
+  `.PNG` works too). Max 5 MB per image.
 - Recommended name: `q<question-id>-<short-name>.png`, lowercase.
 - Images are allowed in `@stem` and `@explanation`, not in `@options`.
 - If a single-file `.md` exam (no zip) contains image references, the app
@@ -358,22 +403,23 @@ are shown but loading continues.
 |---|---|
 | E01 | First non-blank line is not `@exam-forge <n>` |
 | E02 | Format version is not supported (higher than this app knows) |
-| E03 | Last non-blank line is not `@end-exam` (file probably truncated) |
-| E04 | Required header property missing (`title`, `question_count`) |
+| E03 | No line is exactly `@end-exam` (file probably truncated) |
+| E04 | Required header or section property missing (header: `title`, `question_count`; section: `title`) |
 | E05 | `question_count` does not match the number of `@question` blocks |
 | E06 | Unknown directive (a line starting with `@` that is not listed in §3) |
-| E07 | Duplicate section ID or question ID, or ID with invalid characters |
+| E07 | Duplicate section ID or question ID (including question IDs that differ only in case, and a duplicate that cut-off recovery in §2.1 does not resolve), or ID with invalid characters |
 | E08 | Question is missing `@stem`, `@options` or `@answer`, or they are out of order |
 | E09 | Empty `@stem` |
-| E10 | Fewer than 2 or more than 10 options, letters not in order, or empty option text |
-| E11 | `@answer` is empty, uses a letter not in `@options`, repeats a letter, or selects every option |
+| E10 | Fewer than 2 or more than 10 options, letters not in order, empty option text, or a non-blank line in `@options` that is neither an option line nor a continuation line |
+| E11 | `@answer` is empty or does not match the grammar in §3.7 (for example uppercase letters, a trailing comma, letters separated only by spaces), uses a letter not in `@options`, repeats a letter, or selects every option |
 | E12 | Invalid property value (for example `points: zero`, `pass_percent: 150`) |
-| E13 | Property line in the wrong place (for example inside `@stem`) |
+| E13 | (reserved — formerly "property in wrong place"; such lines are now content or E19) |
 | E14 | Malformed table (inconsistent cell count or missing separator row) |
-| E15 | Image path is not relative, leaves `images/`, or has an unsupported file type |
+| E15 | Image path is not relative, leaves `images/`, contains a space or `)`, or has an unsupported file type |
 | E16 | Image reference has an empty description |
 | E17 | File is not valid UTF-8, is empty, or is larger than 20 MB |
 | E18 | Zip package does not contain exactly one `.md` file at its root |
+| E19 | Unexpected text outside a content block (see "Stray text" in §3.1) |
 
 ### 5.2 Warnings
 
@@ -384,6 +430,9 @@ are shown but loading continues.
 | W03 | Exam loaded from a PDF or a single `.md` file with image references; descriptions are shown instead |
 | W04 | Section has no questions |
 | W05 | Explanation has per-option lines for letters that do not exist |
+| W06 | Pasted text was cut off and continued; the incomplete copy of the named `@question` / `@section` block was discarded (§2.1, step 5) |
+| W07 | Non-blank text after `@end-exam` was ignored |
+| W08 | Image reference not alone on its line, or inside a table cell or quote; shown as plain text |
 
 ---
 

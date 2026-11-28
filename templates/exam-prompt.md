@@ -114,15 +114,17 @@ look-alikes.
 ## OUTPUT FORMAT (EFF version 1)
 
 The file is plain UTF-8 text. A line starting with "@" in column 1 is a
-directive. Lines of the form "key: value" are properties. Structure:
+directive. Lines of the form "key: value" directly after @exam-forge,
+@section or @question are properties; anywhere else they are normal text.
+Structure:
 
 ```
 @exam-forge 1
 title: <exam title>
 source: <source document names, versions and dates; include the copyright holder>
 language: <language code, e.g. en>
-time_limit_minutes: <only if the source states it>
-pass_percent: <only if the source states it>
+time_limit_minutes: <minutes; omit the line entirely if the source does not state it>
+pass_percent: <percent; omit the line entirely if the source does not state it>
 question_count: <total number of @question blocks in this file>
 
 @section main
@@ -130,8 +132,9 @@ title: <e.g. Sample exam>
 
 @question <id>
 points: <integer, default 1>
-lo: <learning objective, if given>
-k_level: <K-level, if given>
+lo: <learning objective; omit the line entirely if the source does not state it>
+k_level: <K-level; omit the line entirely if the source does not state it>
+topic: <chapter or topic; omit the line entirely if the source does not state it>
 @stem
 <question text>
 @options
@@ -164,12 +167,14 @@ title: <e.g. Additional questions>
 4. Inside each question, keep this exact order: properties, @stem, @options,
    @answer, @explanation (optional). Directives are lowercase.
 5. Question IDs: use the source numbering without "#" or "Question"
-   (`1`, `23`, `A7`). IDs must be unique.
+   (`1`, `23`, `A7`). IDs must be unique and must not differ only in
+   upper/lower case. IDs may contain only letters, digits and "-"; replace
+   any other character with "-" (e.g. "1.1" → "1-1", "A_3" → "A-3").
 6. @options: one option per line, written `a) text`, with lowercase letters
    starting at `a`, no gaps, and one space after ")". If an option is too long,
    keep it on one line. Options are plain text only (bold/italic allowed).
-7. @answer: on the same line as the directive, letters separated by
-   ", ". The number of letters MUST match the source's instruction ("Select
+7. @answer: on the same line as the directive, lowercase letters in
+   alphabetical order, separated by ", " (e.g. "a, e"). The number of letters MUST match the source's instruction ("Select
    TWO options" means exactly two letters). Cross-check every answer against
    the answer key table AND the explanation in the source. If they disagree,
    use the answer key and mention it in your report.
@@ -183,9 +188,13 @@ title: <e.g. Additional questions>
     HTML, headings (#), code formatting, or backslash escapes. Write formulas
     exactly as plain text, as in the source:
     E = (optimistic + 4*most likely + pessimistic)/6
-    Characters like $, *, _ inside normal text are written as-is. The ONLY
-    backslash escapes that exist are "\@" at the start of a line and "\|"
-    inside a table cell.
+    Characters like $, _ inside normal text are written as-is. In formulas,
+    write "*" as-is too, UNLESS two "*" on one line enclose text with no
+    space next to them (that would turn into italics): then write each of
+    those "*" as "\*". For example "2*a*b" → write "2\*a\*b";
+    "4*most likely + pessimistic" is fine as-is. The ONLY backslash escapes
+    that exist are "\@" at the start of a line, "\|" inside a table cell,
+    and "\*" for a literal "*".
 
 ### Formatting inside @stem and @explanation
 
@@ -216,7 +225,7 @@ title: <e.g. Additional questions>
   every piece of information needed to answer the question without the
   picture: all labels, states, values, arrows and connections, written as
   text (e.g. "INIT --run--> IN OPERATION; ON HOLD --done--> OFF"). Do not
-  put "]" or ")" inside DESCRIPTION. Never use an image for something you can
+  put "]" inside DESCRIPTION. Never use an image for something you can
   write as a table or a list.
 
 ## PROCESS
@@ -235,7 +244,7 @@ title: <e.g. Additional questions>
    - every table row has the same number of cells
    - every image has a full description
    - no content line starts with "@"
-   - no LaTeX, "$…$" or backslash escapes other than "\@" and "\|"
+   - no LaTeX, "$…$" or backslash escapes other than "\@", "\|" and "\*"
    - FIDELITY PASS: go back to the source and compare, for EVERY question
      that has a statement list or a table, each list item and each table
      cell against what you wrote, in order. Fix any item that moved or
@@ -254,9 +263,10 @@ Reply with exactly these two things and nothing else (no introduction):
 Do NOT split the reply into parts, do NOT ask the user to "continue", and do
 NOT stop early to check in. If you are cut off by a hard length limit
 anyway and the user then writes "continue", reply with one code block that
-starts from the BEGINNING of the question that was cut off (its
-`@question` line, no header), and ends with `@end-exam`, followed by the
-report.
+starts from the BEGINNING of the last `@section` or `@question` block that
+was cut off (its `@section` or `@question` line, no file header), and ends
+with `@end-exam`, followed by the report. If you were cut off inside the
+file header, restart the whole file from `@exam-forge 1`.
 
 REPORT:
 - Questions written: <n> (per section), and questions in the source: <n>

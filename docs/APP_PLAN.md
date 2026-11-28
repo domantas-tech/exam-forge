@@ -10,9 +10,8 @@ before they are built. The file format is defined in `TEMPLATE_SPEC.md`.
 The user copies the AI's whole reply and pastes it into the app. No file
 saving needed, works with any AI chat (Gemini, ChatGPT, Claude…).
 
-- Extract the EFF text from the pasted reply (TEMPLATE_SPEC §2.1): skip chat
-  text before `@exam-forge 1` and after `@end-exam`, strip code fences and
-  "PART n of m" lines, so multi-part replies can be pasted in one go.
+- Extract the EFF text from the pasted reply as defined in TEMPLATE_SPEC
+  §2.1, including recovery of replies that were cut off and continued.
 - Validate and show all errors/warnings with line numbers (TEMPLATE_SPEC §5),
   with the offending text, before anything is saved.
 - On success, store the exam in the app's library (offline, local disk).
