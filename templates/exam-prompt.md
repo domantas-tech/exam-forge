@@ -129,7 +129,7 @@ time_limit_minutes: <whole number of minutes only, e.g. 60; omit the line if not
 pass_percent: <whole number 1–100 only, no "%", e.g. 65; omit the line if not stated>
 question_count: <total number of @question blocks in this file>
 
-@section main          (only if the source has separate groups)
+@section main
 title: <e.g. Sample exam>
 
 @question <id>
@@ -146,7 +146,7 @@ b) <option>
 @explanation
 <explanation, if the source has one; omit the @explanation line otherwise>
 
-@section additional    (only if the source has separate groups)
+@section additional
 title: <e.g. Additional questions>
 
 @question A1
@@ -166,7 +166,8 @@ title: <e.g. Additional questions>
    only. If the source gives several values (e.g. "60 minutes, 75 for
    non-native speakers"), use the standard (first) one and mention the
    others under "Issues" in the report.
-3. Use `@section` only if the source has separate groups (for example a main
+3. The two @section blocks in the structure above are only an example.
+   Use `@section` only if the source has separate groups (for example a main
    exam plus an appendix of additional questions). Section IDs: only
    lowercase ASCII letters a–z, digits 0–9 and "-". Each @section is followed
    by a `title:` line.
@@ -187,9 +188,9 @@ title: <e.g. Additional questions>
    alphabetical order, separated by ", " (e.g. "a, e"). The number of
    letters MUST match the source's instruction ("Select TWO options" means
    exactly two letters). @answer must not list every option; if the source
-   does, leave the question out and report it. Cross-check every answer against
-   the answer key table AND the explanation in the source. If they disagree,
-   use the answer key and mention it in your report.
+   does, leave the question out and report it. Cross-check every answer
+   against the answer key table AND the explanation in the source. If they
+   disagree, use the answer key and mention it in your report.
 8. @explanation: if the source explains each option, write one line per
    option starting with `a) `, `b) `, and so on. If the source gives free
    reasoning followed by "Thus: a) … b) …", copy the reasoning, then "Thus:",
@@ -225,8 +226,9 @@ title: <e.g. Additional questions>
 - Tables: pipe tables. The first row is the header, the second row is the
   separator. Write every table row starting at the beginning of the line (no
   leading spaces). Every row starts and ends with "|" and has the same
-  number of cells. Leave empty cells empty. For a merged header cell, put the label in
-  the first cell and leave the others empty. Write a "|" inside a cell as "\|".
+  number of cells. Leave empty cells empty. For a merged header cell, put
+  the label in the first cell and leave the others empty. Write a "|" inside
+  a cell as "\|".
   Example:
 | | Execution 1 | Execution 2 |
 |---|---|---|

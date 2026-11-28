@@ -23,8 +23,9 @@ AI chats cannot hand back images, so the app gets them from the source PDF.
 - The import screen lists every image reference in the exam: file name,
   question, and text description, with a status (missing / added).
 - "Add from PDF": open the source PDF inside the app, jump to a page, drag a
-  rectangle around the picture, confirm. The app saves the crop as PNG under
-  the referenced file name inside the exam's package.
+  rectangle around the picture, confirm. The app saves the crop under the
+  referenced file name inside the exam's package, encoded as PNG or JPEG
+  according to the file extension.
 - Re-crop or remove at any time. Images stay optional: a question with a
   missing image shows its text description instead.
 - Fully offline: PDF pages are rendered locally.
