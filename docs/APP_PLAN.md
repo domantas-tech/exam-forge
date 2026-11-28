@@ -45,6 +45,18 @@ detect this by itself, so it helps the user check:
 
 ## Proposed (to confirm)
 
+- **Automatic source check (extends feature 3):** the user attaches the
+  source PDF(s) at import. The app extracts their text offline and checks
+  every question against it: stem, each option, each table cell, and every
+  number must appear in the source, in the same order. Questions that don't
+  match are flagged red, with the differing words highlighted, and shown
+  first in the compare screen. This would have caught every error seen in
+  testing: swapped and missing table cells (Gemini, A20), reordered
+  statements (Gemini, A23), and invented questions and explanations
+  (ChatGPT, Q5–Q10). Explanations are checked too, since AIs paraphrase them.
+  Limits: scanned (image-only) PDFs have no text to compare against, and
+  text inside diagrams can't be checked.
+
 - **Practice modes:** Exam mode (timed, no feedback until the end, uses
   `time_limit_minutes` / `pass_percent`), Practice mode (instant feedback
   and explanation after each question), Review mode (go through answers and

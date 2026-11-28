@@ -6,7 +6,10 @@ This prompt turns exam source material (one or two PDFs) into a single
 ## How to use it
 
 1. Open an AI chat that can read PDF attachments (Claude, ChatGPT, …).
-2. Attach your source file(s):
+2. Attach your source file(s). Use a model that reads PDFs well: in tests,
+   Gemini copied the ISTQB sample faithfully, while ChatGPT invented two
+   questions from memory. Always check the result in the app's review screen.
+   Source file(s):
    - **Two files:** a questions PDF and an answers PDF (like the ISTQB sample exams), or
    - **One file** that contains both the questions and the answers.
 3. Copy everything inside the box below and send it as your message.
@@ -53,6 +56,17 @@ I attached either:
 
 First work out which file is which. Match each answer to its question by the
 question number/ID (for example "1", "23", "A7"), never by position.
+
+SOURCE ONLY. Use ONLY the text of the attached files. You may have seen this
+or a similar exam before (many sample exams are public): do NOT use anything
+you remember. Never reconstruct, complete, or "fill in" a question, option,
+answer, or explanation. If you cannot read part of the source, write nothing
+for that question, leave it out, and list it under "Left out" in the report.
+A shorter, correct file is far better than a complete file with even one
+invented line.
+
+Work in small parts: at most 10 questions per reply. Before each part,
+re-read those questions and their answers in the source.
 
 ## WHAT TO KEEP AND WHAT TO DROP
 
