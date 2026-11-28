@@ -150,8 +150,10 @@ title: <e.g. Additional questions>
 
 1. The first line is exactly `@exam-forge 1`. The last line is exactly
    `@end-exam`.
-2. Header: `title` and `question_count` are required. `question_count` must
-   equal the number of @question blocks you actually wrote.
+2. Header: `title` and `question_count` are required. `question_count` is
+   the TOTAL number of @question blocks in the finished file, across ALL
+   parts, not just the first part. Decide it before you start writing
+   (questions in the source minus any you will leave out).
 3. Use `@section` only if the source has separate groups (for example a main
    exam plus an appendix of additional questions). Section IDs: lowercase
    letters, digits, "-". Each @section is followed by a `title:` line.
@@ -221,7 +223,7 @@ title: <e.g. Additional questions>
 3. Build the EFF file question by question, in source order.
 4. Self-check before you reply, and fix anything that fails:
    - the first line is `@exam-forge 1` and the last line is `@end-exam`
-   - question_count equals the number of @question blocks
+   - question_count equals the total number of @question blocks in all parts
    - every question has @stem, @options and @answer, in that order
    - option letters run a, b, c, … with no gaps
    - every @answer letter exists in that question's options
@@ -240,12 +242,29 @@ title: <e.g. Additional questions>
 
 ## REPLY FORMAT
 
-Reply with exactly two parts:
+The file is delivered in numbered parts of at most 10 questions each
+(see "Work in small parts" above). Never stop in the middle of a question.
 
-PART 1: the complete EFF file inside ONE code block (```), with nothing else
-in the block.
+FIRST AND MIDDLE PARTS: reply with ONLY these two things, nothing before or
+after:
+1. a code block (```) containing the next questions. Part 1 starts with the
+   header (`@exam-forge 1` … `question_count: …`); later parts start directly
+   with the next `@section` or `@question` line, without repeating the header.
+   No `@end-exam` yet.
+2. one line after the code block: `PART <n> of <N> — reply "continue"`
 
-PART 2: a short report after the code block:
+No introduction, no summary, no report in these parts: the user pastes all
+parts together, and any extra text would end up inside the exam.
+
+LAST PART: reply with:
+1. a code block with the remaining questions, ending with the line
+   `@end-exam`
+2. then the report below, covering the WHOLE file.
+
+If the whole exam fits in one part, that part is both first and last: header,
+questions and `@end-exam` in one code block, then the report.
+
+REPORT (only after the last part):
 - Questions written: <n> (per section), and questions in the source: <n>
 - Left out: question IDs and why (or "none")
 - Tables: one line per table, "<question id>: <columns> columns × <rows>
@@ -256,10 +275,4 @@ PART 2: a short report after the code block:
   unsure about a value, say "uncertain: <question id>, <what>"
 - Images to save: one line per image, "<file name> — <which picture in the
   source, with page number>" (or "none")
-
-If the file is too long for one reply: stop after a complete question (never
-in the middle of one), end the code block, and write "PART 1 of N — reply
-'continue'". Continue from the next question in the next reply, without
-repeating the header. Only the final part ends with @end-exam and is followed
-by the report.
 ````

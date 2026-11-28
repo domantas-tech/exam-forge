@@ -55,12 +55,20 @@ The app detects the format by its first line (see §3.1), not by the file name.
 AI replies wrap the exam in chat text and code fences, and long exams arrive
 in several parts. When text is pasted, the app:
 
-1. Ignores everything before the first line that is exactly `@exam-forge 1`.
-2. Ignores everything after the last line that is exactly `@end-exam`.
-3. Inside that range, removes lines that are only a code fence (```` ``` ````
-   or ```` ```text ```` etc.) and lines matching `PART <n> of <m>…` that an AI
-   inserts between parts.
-4. Parses the result as a normal EFF file. All validation rules apply.
+1. If the pasted text contains code fences (lines starting with ```` ``` ````),
+   keeps **only** the lines inside fenced blocks, joining all blocks in
+   order. Chat text between parts (introductions, reports, "continue"
+   lines) is thereby dropped. Without fences, the whole text is used.
+2. Ignores everything before the first line that is exactly `@exam-forge 1`.
+3. Ignores everything after the last line that is exactly `@end-exam`.
+4. Inside that range, removes lines matching `PART <n> of <m>…` (in case
+   they were copied without fences).
+5. Parses the result as a normal EFF file. All validation rules apply.
+
+Limitation: leftover chat text that lands after an `@explanation` or inside
+a `@stem` cannot be told apart from real content and becomes part of that
+question. This is why the prompt forbids any text outside the code block in
+first and middle parts, and why fenced blocks are preferred in step 1.
 
 Images are added afterwards in the app by cropping them from the source PDF;
 they are stored under the file names the image references use.
