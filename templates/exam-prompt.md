@@ -115,7 +115,9 @@ look-alikes.
 
 The file is plain UTF-8 text. A line starting with "@" in column 1 is a
 directive. Lines of the form "key: value" directly after @exam-forge,
-@section or @question are properties; anywhere else they are normal text.
+@section or @question are properties; inside @stem, @options and
+@explanation they are normal text. Never put any text after the @answer line
+except inside @explanation.
 Structure:
 
 ```
@@ -123,11 +125,11 @@ Structure:
 title: <exam title>
 source: <source document names, versions and dates; include the copyright holder>
 language: <language code, e.g. en>
-time_limit_minutes: <minutes; omit the line entirely if the source does not state it>
-pass_percent: <percent; omit the line entirely if the source does not state it>
+time_limit_minutes: <whole number of minutes only, e.g. 60; omit the line if not stated>
+pass_percent: <whole number 1–100 only, no "%", e.g. 65; omit the line if not stated>
 question_count: <total number of @question blocks in this file>
 
-@section main
+@section main          (only if the source has separate groups)
 title: <e.g. Sample exam>
 
 @question <id>
@@ -144,7 +146,7 @@ b) <option>
 @explanation
 <explanation, if the source has one; omit the @explanation line otherwise>
 
-@section additional
+@section additional    (only if the source has separate groups)
 title: <e.g. Additional questions>
 
 @question A1
@@ -160,22 +162,32 @@ title: <e.g. Additional questions>
 2. Header: `title` and `question_count` are required. `question_count` is
    the TOTAL number of @question blocks in the finished file. Decide it
    before you start writing (questions in the source minus any you will
-   leave out).
+   leave out). `time_limit_minutes` and `pass_percent` are whole numbers
+   only. If the source gives several values (e.g. "60 minutes, 75 for
+   non-native speakers"), use the standard (first) one and mention the
+   others under "Issues" in the report.
 3. Use `@section` only if the source has separate groups (for example a main
-   exam plus an appendix of additional questions). Section IDs: lowercase
-   letters, digits, "-". Each @section is followed by a `title:` line.
+   exam plus an appendix of additional questions). Section IDs: only
+   lowercase ASCII letters a–z, digits 0–9 and "-". Each @section is followed
+   by a `title:` line.
 4. Inside each question, keep this exact order: properties, @stem, @options,
    @answer, @explanation (optional). Directives are lowercase.
 5. Question IDs: use the source numbering without "#" or "Question"
    (`1`, `23`, `A7`). IDs must be unique and must not differ only in
-   upper/lower case. IDs may contain only letters, digits and "-"; replace
-   any other character with "-" (e.g. "1.1" → "1-1", "A_3" → "A-3").
+   upper/lower case. IDs may contain only ASCII letters A–Z / a–z, digits
+   0–9 and "-"; replace any other character, including non-ASCII letters,
+   with "-" (e.g. "1.1" → "1-1", "A_3" → "A-3").
 6. @options: one option per line, written `a) text`, with lowercase letters
    starting at `a`, no gaps, and one space after ")". If an option is too long,
    keep it on one line. Options are plain text only (bold/italic allowed).
+   Each question has 2–10 options (letters a–j), and option text must not
+   be empty. If the source breaks this, leave the question out and report
+   it.
 7. @answer: on the same line as the directive, lowercase letters in
-   alphabetical order, separated by ", " (e.g. "a, e"). The number of letters MUST match the source's instruction ("Select
-   TWO options" means exactly two letters). Cross-check every answer against
+   alphabetical order, separated by ", " (e.g. "a, e"). The number of
+   letters MUST match the source's instruction ("Select TWO options" means
+   exactly two letters). @answer must not list every option; if the source
+   does, leave the question out and report it. Cross-check every answer against
    the answer key table AND the explanation in the source. If they disagree,
    use the answer key and mention it in your report.
 8. @explanation: if the source explains each option, write one line per
@@ -211,13 +223,14 @@ title: <e.g. Additional questions>
 - Quoted scenarios (user stories, defect reports, requirements shown
   indented or in italics): prefix each line with `> `.
 - Tables: pipe tables. The first row is the header, the second row is the
-  separator. Every row starts and ends with "|" and has the same number of
-  cells. Leave empty cells empty. For a merged header cell, put the label in
+  separator. Write every table row starting at the beginning of the line (no
+  leading spaces). Every row starts and ends with "|" and has the same
+  number of cells. Leave empty cells empty. For a merged header cell, put the label in
   the first cell and leave the others empty. Write a "|" inside a cell as "\|".
   Example:
-  | | Execution 1 | Execution 2 |
-  |---|---|---|
-  | **TC1** | (1) Failed | (4) Passed |
+| | Execution 1 | Execution 2 |
+|---|---|---|
+| **TC1** | (1) Failed | (4) Passed |
 - Diagrams, charts, screenshots, any picture: insert, on its own line,
   `![DESCRIPTION](images/q<id>-<short-name>.png)`
   where <id> is the question ID in lowercase and <short-name> is 1–3
@@ -225,8 +238,9 @@ title: <e.g. Additional questions>
   every piece of information needed to answer the question without the
   picture: all labels, states, values, arrows and connections, written as
   text (e.g. "INIT --run--> IN OPERATION; ON HOLD --done--> OFF"). Do not
-  put "]" inside DESCRIPTION. Never use an image for something you can
-  write as a table or a list.
+  put "]" inside DESCRIPTION. Put an image only on its own line, never
+  inside a table cell or a quote (`> `) line. Never use an image for
+  something you can write as a table or a list.
 
 ## PROCESS
 
@@ -263,10 +277,11 @@ Reply with exactly these two things and nothing else (no introduction):
 Do NOT split the reply into parts, do NOT ask the user to "continue", and do
 NOT stop early to check in. If you are cut off by a hard length limit
 anyway and the user then writes "continue", reply with one code block that
-starts from the BEGINNING of the last `@section` or `@question` block that
-was cut off (its `@section` or `@question` line, no file header), and ends
-with `@end-exam`, followed by the report. If you were cut off inside the
-file header, restart the whole file from `@exam-forge 1`.
+restarts from the `@question` line of the question that was cut off. Repeat
+a `@section` line (with its `title:`) only if the cut happened before that
+section's first `@question`; never repeat a `@section` line otherwise. If the
+cut was inside the file header, restart the whole file. The code block ends
+with `@end-exam` and is followed by the report.
 
 REPORT:
 - Questions written: <n> (per section), and questions in the source: <n>

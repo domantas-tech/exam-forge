@@ -57,10 +57,10 @@ a length limit is cut off and continued in the next reply. When text is
 pasted, the app:
 
 1. **Splits the text into segments.** A line that starts with ```` ``` ````
-   is a *fence line*.
-   - A fence line with an info string (text after the backticks, for
-     example ```` ```text ````) **always** opens a new segment. If a segment
-     is open, it is closed first.
+   is a *fence line* (whitespace and info string: see §3.1).
+   - A fence line with an info string (for example ```` ```text ````)
+     **always** opens a new segment. If a segment is open, it is closed
+     first.
    - A bare ```` ``` ```` closes the current segment if one is open, and
      opens a new one if none is open. Exception: if the next non-blank line
      after it starts with `@` (a directive), it closes the current segment
@@ -70,31 +70,39 @@ pasted, the app:
    Rationale: a reply that is cut off by a length limit never sends its
    closing fence, so the opening fence of the continuation must not be
    mistaken for a close.
-2. **Unfenced input.** If the pasted text contains no fence lines at all,
-   the whole text is one segment. It is split further just before every
-   line that is exactly `@question <id>` or `@section <id>` whose ID already
-   appeared earlier, and before every `@exam-forge <n>` line after the
-   first, so such a repeated block is still eligible for cut-off recovery
-   (step 5).
+2. **Unfenced input.** If no segment contains an `@exam-forge <n>` line
+   (for example, the paste has no fence lines at all, or the first reply
+   was pasted without its fences and only the continuation is fenced), the
+   segments from step 1 are ignored and the whole pasted text, without its
+   fence lines, is one segment.
 3. **Drops text outside segments.** Only lines inside segments are kept;
    everything outside them (chat text, reports, "continue") and the fence
    lines themselves are dropped. Each kept line remembers the index of its
    segment.
-4. **Trims to the exam.** Keeps everything from the first line that matches
-   `@exam-forge <n>` (any `<n>`, so that E02 can be reported) to the last
-   line that is exactly `@end-exam`. If either line is missing, nothing is
-   trimmed on that side and parsing reports E01 or E03.
-5. **Cut-off recovery.** A segment that does not contain `@end-exam` is
-   *truncated*. If a `@question` or `@section` block with ID X appears in a
-   truncated segment and a block with the same ID X appears again in a
-   later segment, the earlier block and everything after it up to the end
-   of that truncated segment are discarded, and the app shows notice W06
-   naming the ID. The same applies to the file header: if a truncated
-   segment contains an `@exam-forge <n>` line and a later segment contains
-   another one, the earlier segment is discarded from its `@exam-forge`
-   line to its end (W06, "file header"). Any other duplicate ID is still
-   error E07.
-6. Parses the result as a normal EFF file. All validation rules apply.
+4. **Splits at repeated blocks.** Every segment, fenced or not, is split
+   just before every `@question <id>` or `@section <id>` line whose ID
+   already appeared on an earlier such line, and before every
+   `@exam-forge <n>` line after the first. Each repeated block then starts
+   a new segment and is eligible for cut-off recovery (step 6), even when a
+   paste mixes fenced and unfenced replies.
+5. **Trims to the exam.** Keeps everything from the first line that matches
+   `@exam-forge <n>` (any `<n>`, so that E01 or E02 can be reported) to the
+   last line that is exactly `@end-exam`. If either line is missing, nothing
+   is trimmed on that side and parsing reports E01 or E03.
+6. **Cut-off recovery.** A segment that does not contain `@end-exam` is
+   *truncated*. A *block* runs from its `@question` or `@section` line to the
+   next `@question` or `@section` line or the end of its segment.
+   - File header first: if a truncated segment contains an `@exam-forge <n>`
+     line and a later segment contains another one, the earlier segment is
+     discarded from its `@exam-forge` line to its end (W06, naming "the file
+     header").
+   - Then blocks: if the **last** block of a truncated segment has ID X and
+     a block with the same ID X appears in a later segment, that last block
+     is discarded (W06, naming X).
+   - Recovery never applies otherwise. A repeated ID whose earlier copy is
+     not the last block of a truncated segment is error E07; it is never
+     silently dropped.
+7. Parses the result as a normal EFF file. All validation rules apply.
 
 Limitation: leftover chat text inside a segment cannot always be told apart
 from real content. Text that lands outside a content block is reported as
@@ -143,6 +151,13 @@ b) …
 - A **directive** is a line that starts with `@` in the very first column.
   Directives are lowercase. Nothing else may start with `@` in column 1. If a
   content line must begin with a literal `@`, write `\@`; the app shows `@`.
+- **Whitespace on directive and fence lines.** Trailing spaces and tabs on a
+  directive line or a fence line (§2.1) are ignored. A directive and its
+  argument are separated by one or more spaces or tabs, so `@question  A1`
+  is the same as `@question A1`. A fence line's *info string* is the text
+  after its leading run of three or more backticks, trimmed; if that text is
+  empty, the fence is bare. Wherever this document says a line is "exactly"
+  a directive, these rules still apply.
 - A **property** is a line matching `^[a-z][a-z0-9_]*:[ \t]`, or a key
   followed by `:` and the end of the line (`^[a-z][a-z0-9_]*:$`). Properties
   are recognised **only** in three places: (a) the header, (b) right after
@@ -153,15 +168,19 @@ b) …
   directive nor a property is E19 when it appears in: the header (after the
   signature line, before the first `@section` or `@question`); after a
   `@section`'s properties, before the next directive; between a
-  `@question`'s properties and `@stem`; or after the `@answer` line when no
-  `@explanation` follows, up to the next directive (properties are not
-  recognised there, so a `key: value` line there is E19 as well).
+  `@question`'s properties and `@stem`; or after the `@answer` line and
+  before the next directive, whatever that directive is (including
+  `@explanation`). Properties are not recognised after `@answer`, so a
+  `key: value` line there is E19 as well.
 - Blank lines between blocks are ignored. Blank lines *inside* `@stem` and
   `@explanation` are paragraph breaks. Blank lines inside `@options` are
   ignored.
 - Leading and trailing whitespace on a property value is trimmed.
-- The first non-blank line must be exactly `@exam-forge 1`. A different
-  version number is rejected with a "made for a newer version" error.
+- The first non-blank line must be exactly `@exam-forge 1`. If it is
+  `@exam-forge <n>` where `<n>` is a whole number (digits only) greater
+  than 1, the file is rejected with E02 ("made for a newer version"). Any
+  other first line (no signature, `@exam-forge 0`, a non-numeric version) is
+  E01.
 - The file must contain a line that is exactly `@end-exam`; if it does not,
   the file is rejected with E03. This catches files that were cut off, for
   example when an AI ran out of output space. Non-blank text after
@@ -188,25 +207,26 @@ newer files still open in older app versions.
 
 Optional. Groups the questions that follow it, up to the next `@section`.
 Questions before the first `@section` belong to an implicit section `main`.
-An explicit `@section main` later in the file is a duplicate (E07), unless
-no questions came before it; in that case it simply names the implicit
-section.
+An explicit `@section main` is a duplicate (E07), unless no questions came
+before the first `@section`; in that case no implicit section exists and
+`@section main` is an ordinary section.
 
-- `<id>`: lowercase letters, digits and `-`, unique in the file (for example
-  `main`, `additional`).
+- `<id>`: ASCII only, lowercase letters `a`–`z`, digits and `-`
+  (`[a-z0-9-]+`), unique in the file (for example `main`, `additional`).
 - Properties:
 
 | Key | Required | Value |
 |---|---|---|
 | `title` | **yes** (E04 if missing) | Shown in the app, for example `Additional questions` |
 
-The app lets the user practise one section or all of them. The time limit and
-pass mark apply to the first section, which is treated as the "real" exam.
+Sections let an app offer practice per section. The time limit and pass
+mark apply to the first section, which is the "real" exam.
 
 ### 3.4 `@question <id>`
 
-- `<id>`: letters, digits and `-`, unique in the whole file. Use the source's
-  numbering (`1`, `2`, … `A1`, `A2`, …).
+- `<id>`: ASCII only, letters `A`–`Z` / `a`–`z`, digits and `-`
+  (`[A-Za-z0-9-]+`), unique in the whole file. Use the source's numbering
+  (`1`, `2`, … `A1`, `A2`, …).
 - IDs are case-sensitive for uniqueness (they are kept and shown exactly as
   written), but two IDs that differ only in case (for example `a1` and `A1`)
   are an error (E07), because image file names use the lowercased ID.
@@ -276,18 +296,20 @@ A single line, on the same line as the directive:
 
 ### 3.8 `@explanation`
 
-Optional. Shown after the user answers, or in review mode. Content follows the
-formatting rules in §4.
+Optional. Shown after the user answers, or when reviewing. Content follows
+the formatting rules in §4.
 
 If you want per-option explanations, start lines with the option letter in the
-same `a) ` form. The app then shows each one next to its option:
+same `a) ` form. Each one then belongs to its option, so it can be shown next
+to it:
 
 - A line that starts with `x) `, where `x` is one of this question's option
   letters, begins that option's explanation.
 - The following lines continue it as long as they are not blank and do not
-  start with another `y) `. A blank line ends it.
-- A line of the same form whose letter (`a`–`j`) is not one of the
-  question's options is shown as ordinary text, with warning W05.
+  start with `y) `, where `y` is any letter `a`–`j`. A blank line ends it,
+  and a `y) ` line always ends it, even if `y` is not an option letter.
+- A `y) ` line whose letter is not one of the question's options is shown as
+  ordinary text, with warning W05.
 - Free reasoning lines that happen to start with `a) ` (or another option
   letter) are treated as per-option lines too. This is an accepted
   limitation.
@@ -336,6 +358,11 @@ both are on the same line. Every other `*` is shown literally, so
 form emphasis, write `\*`: `2\*a\*b` shows `2*a*b`. `\*` is always shown as
 `*` and never opens or closes emphasis.
 
+Pairing: `**` is matched before `*`. A closing delimiter pairs with the
+nearest preceding unmatched opening delimiter of the same length on the
+same line. Delimiters left unmatched are shown literally. `***` (bold
+italic) is not supported and is shown literally.
+
 | Element | Syntax | Notes |
 |---|---|---|
 | Paragraph | Text lines separated by a blank line | — |
@@ -357,7 +384,11 @@ form emphasis, write `\*`: `2\*a\*b` shows `2*a*b`. `\*` is always shown as
 | TC2 | (2) Passed  | (5) Failed  | (8) Passed  |
 ```
 
-- Every row starts and ends with `|`.
+- A table is a run of consecutive lines that each start in column 1 with
+  `|` and end with an unescaped `|` (trailing spaces and tabs ignored). No
+  leading spaces. Such a run whose second line is not a valid separator row
+  (including a run of only one line) is E14. A line like `|x| < 5` does not
+  end with `|`, so it is ordinary text.
 - Row 1 is the header row. Row 2 is the separator: cells made of `-`
   (optionally with `:` for alignment).
 - Every row has the same number of cells. Cells may be empty.
@@ -401,8 +432,8 @@ are shown but loading continues.
 
 | Code | Rule |
 |---|---|
-| E01 | First non-blank line is not `@exam-forge <n>` |
-| E02 | Format version is not supported (higher than this app knows) |
+| E01 | First non-blank line is not exactly `@exam-forge 1` and is not an E02 case (for example missing signature, `@exam-forge 0`, non-numeric version) |
+| E02 | First non-blank line is `@exam-forge <n>` with a whole number `<n>` greater than 1 (made for a newer version) |
 | E03 | No line is exactly `@end-exam` (file probably truncated) |
 | E04 | Required header or section property missing (header: `title`, `question_count`; section: `title`) |
 | E05 | `question_count` does not match the number of `@question` blocks |
@@ -430,7 +461,7 @@ are shown but loading continues.
 | W03 | Exam loaded from a PDF or a single `.md` file with image references; descriptions are shown instead |
 | W04 | Section has no questions |
 | W05 | Explanation has per-option lines for letters that do not exist |
-| W06 | Pasted text was cut off and continued; the incomplete copy of the named `@question` / `@section` block was discarded (§2.1, step 5) |
+| W06 | Pasted text was cut off and continued; the incomplete copy of the named `@question` / `@section` block or the file header was discarded (§2.1, step 6) |
 | W07 | Non-blank text after `@end-exam` was ignored |
 | W08 | Image reference not alone on its line, or inside a table cell or quote; shown as plain text |
 
