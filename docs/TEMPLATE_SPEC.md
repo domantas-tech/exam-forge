@@ -45,36 +45,57 @@ parse.
 | **Pasted text** | The AI's whole reply, pasted into the app | The normal way to import. The app extracts the EFF text from the reply (see §2.1), validates it, and stores it as a package itself. |
 | **Single file** | One `.md` file | The exam has no images. |
 | **Zip package** | One `.zip` containing exactly one `.md` file at its root, plus an `images/` folder | The exam references images. |
-| **PDF (optional)** | The `.md` content saved or printed as a PDF | Supported for convenience. The app extracts the text and parses it the same way. Images are **not** loaded from PDFs; the app shows the image's text description instead and warns the user. |
+| **PDF (optional)** | The `.md` content saved or printed as a PDF | Supported for convenience. The app extracts the text and parses it the same way. Images are **not** loaded from PDFs; the app shows the image's text description instead and warns the user. **Limitations:** PDF text extraction can lose leading indentation (option continuation lines, nested bullets) and adds page headers and footers. The app strips repeated header/footer lines, but the user should prefer `.md` or pasted text. |
 
 The recommended file name is `<something>.exam.md`, but any `.md` name works.
 The app detects the format by its first line (see §3.1), not by the file name.
 
 ### 2.1 Extracting EFF from pasted text
 
-AI replies wrap the exam in chat text and code fences, and long exams arrive
-in several parts. When text is pasted, the app:
+AI replies wrap the exam in chat text and code fences, and a reply that hits
+a length limit is cut off and continued in the next reply. When text is
+pasted, the app:
 
-1. If the pasted text contains code fences (lines starting with ```` ``` ````),
-   keeps **only** the lines inside fenced blocks, joining all blocks in
-   order. Chat text between parts (introductions, reports, "continue"
-   lines) is thereby dropped. Without fences, the whole text is used.
-2. Ignores everything before the first line that is exactly `@exam-forge 1`.
-3. Ignores everything after the last line that is exactly `@end-exam`.
-4. Inside that range, removes lines matching `PART <n> of <m>…` (in case
-   they were copied without fences).
-4a. Cut-off recovery: when an AI hits its reply limit, a fenced block ends
-   in the middle of a question, and the continuation repeats that question
-   from its start. If a question ID occurs twice and the first copy is the
-   last question of a fenced block that has no `@end-exam`, the first
-   (incomplete) copy is discarded and the app shows a notice naming the
-   question. Any other duplicate ID is still error E07.
-5. Parses the result as a normal EFF file. All validation rules apply.
+1. **Splits the text into segments.** A line that starts with ```` ``` ````
+   is a *fence line*.
+   - A fence line with an info string (text after the backticks, for
+     example ```` ```text ````) **always** opens a new segment. If a segment
+     is open, it is closed first.
+   - A bare ```` ``` ```` closes the current segment if one is open, and
+     opens a new one if none is open. Exception: if the next non-blank line
+     after it starts with `@` (a directive), it closes the current segment
+     (if one is open) and opens a new one.
+   - The end of the input closes any open segment.
 
-Limitation: leftover chat text that lands after an `@explanation` or inside
-a `@stem` cannot be told apart from real content and becomes part of that
-question. This is why the prompt forbids any text outside the code block in
-first and middle parts, and why fenced blocks are preferred in step 1.
+   Rationale: a reply that is cut off by a length limit never sends its
+   closing fence, so the opening fence of the continuation must not be
+   mistaken for a close.
+2. **Unfenced input.** If the pasted text contains no fence lines at all,
+   the whole text is one segment. It is split further just before every
+   line that is exactly `@question <id>` or `@section <id>` whose ID already
+   appeared earlier, so such a repeated block is still eligible for
+   cut-off recovery (step 5).
+3. **Drops text outside segments.** Only lines inside segments are kept;
+   everything outside them (chat text, reports, "continue") and the fence
+   lines themselves are dropped. Each kept line remembers the index of its
+   segment.
+4. **Trims to the exam.** Keeps everything from the first line that matches
+   `@exam-forge <n>` (any `<n>`, so that E02 can be reported) to the last
+   line that is exactly `@end-exam`. If either line is missing, nothing is
+   trimmed on that side and parsing reports E01 or E03.
+5. **Cut-off recovery.** A segment that does not contain `@end-exam` is
+   *truncated*. If a `@question` or `@section` block with ID X appears in a
+   truncated segment and a block with the same ID X appears again in a
+   later segment, the earlier block and everything after it up to the end
+   of that truncated segment are discarded, and the app shows notice W06
+   naming the ID. Any other duplicate ID is still error E07.
+6. Parses the result as a normal EFF file. All validation rules apply.
+
+Limitation: leftover chat text inside a segment cannot always be told apart
+from real content. Text that lands outside a content block is reported as
+E19 (§3.1); text that lands inside a `@stem` or `@explanation` becomes part
+of that question. This is why the prompt forbids any text inside the code
+block other than the file.
 
 Images are added afterwards in the app by cropping them from the source PDF;
 they are stored under the file names the image references use.
@@ -117,16 +138,29 @@ b) …
 - A **directive** is a line that starts with `@` in the very first column.
   Directives are lowercase. Nothing else may start with `@` in column 1. If a
   content line must begin with a literal `@`, write `\@`; the app shows `@`.
-- A **property** is a `key: value` line. Keys are lowercase. Properties may
-  appear only (a) in the header, (b) right after `@section`, or (c) right
-  after `@question`, before `@stem`.
+- A **property** is a line matching `^[a-z][a-z0-9_]*:[ \t]`, or a key
+  followed by `:` and the end of the line (`^[a-z][a-z0-9_]*:$`). Properties
+  are recognised **only** in three places: (a) the header, (b) right after
+  `@section`, and (c) right after `@question`, before `@stem`. Inside
+  `@stem`, `@options` and `@explanation` such lines are ordinary content, so
+  lines like `Thus:`, `TC1: test, done` or `note: x` are fine there.
+- **Stray text** is error E19. Any non-blank line that is neither a
+  directive nor a property is E19 when it appears in: the header (after the
+  signature line, before the first `@section` or `@question`); after a
+  `@section`'s properties, before the next directive; between a
+  `@question`'s properties and `@stem`; or after the `@answer` line when no
+  `@explanation` follows, up to the next directive (properties are not
+  recognised there, so a `key: value` line there is E19 as well).
 - Blank lines between blocks are ignored. Blank lines *inside* `@stem` and
-  `@explanation` are paragraph breaks.
+  `@explanation` are paragraph breaks. Blank lines inside `@options` are
+  ignored.
 - Leading and trailing whitespace on a property value is trimmed.
 - The first non-blank line must be exactly `@exam-forge 1`. A different
   version number is rejected with a "made for a newer version" error.
-- The last non-blank line must be exactly `@end-exam`. This catches files
-  that were cut off, for example when an AI ran out of output space.
+- The file must contain a line that is exactly `@end-exam`; if it does not,
+  the file is rejected with E03. This catches files that were cut off, for
+  example when an AI ran out of output space. Non-blank text after
+  `@end-exam` is ignored with warning W07.
 
 ### 3.2 Header properties
 
