@@ -29,9 +29,10 @@ This prompt turns exam source material (one or two PDFs) into a single
    table or a statement list next to the source PDF page. Compare them. AIs
    sometimes drop or swap numbers in tables, and the format checks cannot
    catch that.
-8. **If the exam is long**, the AI may split its answer into parts. Reply
-   `continue` until it says it is finished, then paste all parts into the
-   app together; it joins them.
+8. **The whole exam comes in one reply.** If an AI runs out of reply space
+   anyway, the app notices (the file has no `@end-exam`, or fewer questions
+   than `question_count`) and tells you. Only then reply `continue` once and
+   paste both replies into the app together; it joins them.
 
 Until the app exists, save the code block as `<name>.exam.md` by hand.
 
@@ -65,8 +66,11 @@ for that question, leave it out, and list it under "Left out" in the report.
 A shorter, correct file is far better than a complete file with even one
 invented line.
 
-Work in small parts: at most 10 questions per reply. Before each part,
-re-read those questions and their answers in the source.
+Write the WHOLE exam in ONE reply. Do not stop to ask the user anything and
+do not split the output into parts. While writing, work in batches of about
+10 questions: before writing each batch, re-read those questions and their
+answers in the source, so that every line comes from the source and not from
+memory.
 
 ## WHAT TO KEEP AND WHAT TO DROP
 
@@ -151,9 +155,9 @@ title: <e.g. Additional questions>
 1. The first line is exactly `@exam-forge 1`. The last line is exactly
    `@end-exam`.
 2. Header: `title` and `question_count` are required. `question_count` is
-   the TOTAL number of @question blocks in the finished file, across ALL
-   parts, not just the first part. Decide it before you start writing
-   (questions in the source minus any you will leave out).
+   the TOTAL number of @question blocks in the finished file. Decide it
+   before you start writing (questions in the source minus any you will
+   leave out).
 3. Use `@section` only if the source has separate groups (for example a main
    exam plus an appendix of additional questions). Section IDs: lowercase
    letters, digits, "-". Each @section is followed by a `title:` line.
@@ -223,7 +227,7 @@ title: <e.g. Additional questions>
 3. Build the EFF file question by question, in source order.
 4. Self-check before you reply, and fix anything that fails:
    - the first line is `@exam-forge 1` and the last line is `@end-exam`
-   - question_count equals the total number of @question blocks in all parts
+   - question_count equals the total number of @question blocks
    - every question has @stem, @options and @answer, in that order
    - option letters run a, b, c, … with no gaps
    - every @answer letter exists in that question's options
@@ -242,29 +246,18 @@ title: <e.g. Additional questions>
 
 ## REPLY FORMAT
 
-The file is delivered in numbered parts of at most 10 questions each
-(see "Work in small parts" above). Never stop in the middle of a question.
+Reply with exactly these two things and nothing else (no introduction):
+1. ONE code block (```) containing the complete file, from `@exam-forge 1`
+   to `@end-exam`. Nothing else inside the block.
+2. The report below, after the code block.
 
-FIRST AND MIDDLE PARTS: reply with ONLY these two things, nothing before or
-after:
-1. a code block (```) containing the next questions. Part 1 starts with the
-   header (`@exam-forge 1` … `question_count: …`); later parts start directly
-   with the next `@section` or `@question` line, without repeating the header.
-   No `@end-exam` yet.
-2. one line after the code block: `PART <n> of <N> — reply "continue"`
+Do NOT split the reply into parts, do NOT ask the user to "continue", and do
+NOT stop early to check in. If you are cut off by a hard length limit
+anyway, stop after a complete question; if the user then writes "continue",
+reply with one code block that starts at the next question (no header) and
+ends with `@end-exam`, followed by the report.
 
-No introduction, no summary, no report in these parts: the user pastes all
-parts together, and any extra text would end up inside the exam.
-
-LAST PART: reply with:
-1. a code block with the remaining questions, ending with the line
-   `@end-exam`
-2. then the report below, covering the WHOLE file.
-
-If the whole exam fits in one part, that part is both first and last: header,
-questions and `@end-exam` in one code block, then the report.
-
-REPORT (only after the last part):
+REPORT:
 - Questions written: <n> (per section), and questions in the source: <n>
 - Left out: question IDs and why (or "none")
 - Tables: one line per table, "<question id>: <columns> columns × <rows>
