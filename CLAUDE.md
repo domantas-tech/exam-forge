@@ -25,7 +25,9 @@ git checkout -B feat/<short-slug> origin/main   # or fix/<short-slug> for bugs
 
 - Never commit to `main` and never push to `main`. All changes reach `main`
   through a pull request (`/ship a` or `/ship b`). A hook
-  (`.claude/hooks/protect-main.sh`) enforces this.
+  (`.claude/hooks/protect-main.sh`) enforces this. Deleting a remote feature
+  branch (`git push origin --delete <branch>`) is allowed from any branch;
+  `git push --all`/`--mirror` are always blocked.
 - If you are already on a feature branch and the user asks for a follow-up
   to the *same* task, keep working on that branch. A *new*, unrelated task
   gets a new branch from the latest `main`.

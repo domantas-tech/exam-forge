@@ -44,10 +44,46 @@ and ask whether to ship anyway, keep fixing, or stop.
 
 ## 2. Push and open the pull request
 
+All GitHub calls use `gh api` (REST). `gh pr …` is avoided on purpose: it
+uses GraphQL, which is blocked in Claude Code cloud sessions, while `gh api`
+REST calls work both locally and in the cloud.
+
+Repo coordinates:
+
 ```bash
-git push -u origin <branch>
-gh pr create --base main --head <branch> --title "<title>" --body "<body>"
+repo="$(git remote get-url origin | sed -E 's#\.git$##; s#.*[:/]([^/]+)/([^/]+)$#\1/\2#')"   # e.g. domantas-tech/exam-forge
+owner="${repo%%/*}"
+branch="$(git branch --show-current)"
 ```
+
+Push the branch (if the push stalls on negotiation, retry as
+`git -c push.negotiate=true push -u origin "$branch"`):
+
+```bash
+git push -u origin "$branch"
+```
+
+Write the PR body to a temp file, then create the PR or update the existing
+one:
+
+```bash
+body_file="$(mktemp)"   # write the PR body into this file
+
+n="$(gh api "repos/$repo/pulls?head=$owner:$branch&state=open" --jq '.[0].number // empty')"
+
+if [ -z "$n" ]; then
+  # Create: prints the PR number, then its URL.
+  gh api "repos/$repo/pulls" -f title="<title>" -f head="$branch" -f base=main \
+    -f body="$(cat "$body_file")" --jq '.number, .html_url'
+else
+  # Update the existing PR instead of creating a new one.
+  gh api -X PATCH "repos/$repo/pulls/$n" -f title="<title>" \
+    -f body="$(cat "$body_file")" --jq .html_url
+fi
+```
+
+Use `-f` (raw string), not `-F`, so the title and body are never parsed as
+numbers, booleans or `@file` references.
 
 The PR body should contain: a summary of the change, the verifier result,
 the review rounds and what was fixed, and any `minor` findings left open.
@@ -61,15 +97,42 @@ they merge, the next `/feature` will start from the updated `main`
 automatically.
 
 ### Mode `b`
-```bash
-gh pr merge <number> --squash --delete-branch
-git checkout main
-git pull --ff-only origin main
-```
+Run these in order:
+
+1. **Merge** (squash):
+
+   ```bash
+   gh api -X PUT "repos/$repo/pulls/$n/merge" -f merge_method=squash \
+     -f commit_title="<title> (#$n)" --jq .merged
+   ```
+
+   This must print `true`. If it fails (for example HTTP 405 "not mergeable"
+   or 409 "head branch was modified"), or the merge is blocked by failing
+   checks, conflicts or branch protection, stop and report why — never force
+   it.
+
+2. **Delete the remote branch** (best effort), while still on the feature
+   branch:
+
+   ```bash
+   git push origin --delete "$branch"
+   ```
+
+   If this fails, continue anyway and tell the user they can click
+   "Delete branch" on the PR page (give the PR link). Do not use the REST
+   `DELETE repos/$repo/git/refs/...` endpoint; the proxy returns 403 for it.
+
+3. **Update local `main`**:
+
+   ```bash
+   git checkout main
+   git pull --ff-only origin main
+   git branch -D "$branch"   # optional: squash merges leave the local branch behind
+   ```
 
 Confirm the merge succeeded, then tell the user: the PR link, that it is
-merged, and that local `main` is up to date. If the merge is blocked (failing
-checks, conflicts, branch protection), stop and report why — do not force it.
+merged, whether the remote branch was deleted, and that local `main` is up to
+date.
 
 ## Never
 
