@@ -63,6 +63,12 @@ in several parts. When text is pasted, the app:
 3. Ignores everything after the last line that is exactly `@end-exam`.
 4. Inside that range, removes lines matching `PART <n> of <m>…` (in case
    they were copied without fences).
+4a. Cut-off recovery: when an AI hits its reply limit, a fenced block ends
+   in the middle of a question, and the continuation repeats that question
+   from its start. If a question ID occurs twice and the first copy is the
+   last question of a fenced block that has no `@end-exam`, the first
+   (incomplete) copy is discarded and the app shows a notice naming the
+   question. Any other duplicate ID is still error E07.
 5. Parses the result as a normal EFF file. All validation rules apply.
 
 Limitation: leftover chat text that lands after an `@explanation` or inside

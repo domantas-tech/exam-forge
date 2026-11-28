@@ -253,9 +253,10 @@ Reply with exactly these two things and nothing else (no introduction):
 
 Do NOT split the reply into parts, do NOT ask the user to "continue", and do
 NOT stop early to check in. If you are cut off by a hard length limit
-anyway, stop after a complete question; if the user then writes "continue",
-reply with one code block that starts at the next question (no header) and
-ends with `@end-exam`, followed by the report.
+anyway and the user then writes "continue", reply with one code block that
+starts from the BEGINNING of the question that was cut off (its
+`@question` line, no header), and ends with `@end-exam`, followed by the
+report.
 
 REPORT:
 - Questions written: <n> (per section), and questions in the source: <n>
