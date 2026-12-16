@@ -1,0 +1,15 @@
+[package]
+name = "eff"
+version = "0.1.0"
+description = "Parser for the Exam Forge Format (EFF) v1"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+
+[lints]
+workspace = true
