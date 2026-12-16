@@ -72,9 +72,16 @@ detect this by itself, so it helps the user check:
 
 ## Open technical decisions
 
-- Rust GUI framework (for example egui, Iced, Slint or Tauri). Requirements:
-  offline, Windows/macOS/Linux, rich text and tables, image display, a canvas
-  for the crop tool.
+### Decided
+
+- **GUI framework: egui/eframe 0.38 (glow renderer).** Pure Rust with no
+  system webview, builds on Windows, macOS and Linux, and ships as a single
+  offline binary. Immediate mode suits the crop tool (custom drawing via
+  `Painter`); images are shown as textures and tables can use `egui_extras`
+  later.
+
+### Still open
+
 - PDF rendering library for the crop tool and the compare screen (must work
   offline and be bundled with the app).
 - Local storage format for the library and history.
