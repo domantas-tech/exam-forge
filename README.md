@@ -30,7 +30,9 @@ you start it.
 ### Windows
 
 1. Right-click the `.zip` file and choose **Extract All…**.
-2. Open the extracted folder and run `exam-forge.exe`.
+2. Windows extracts into a folder named after the zip. Inside it, open the
+   `exam-forge-vX.Y.Z-x86_64-pc-windows-msvc` folder and run
+   `exam-forge.exe`.
 3. If Windows SmartScreen says "Windows protected your PC", click
    **More info** → **Run anyway**.
 
@@ -38,6 +40,9 @@ you start it.
 
 Pick `aarch64` for Apple Silicon Macs or `x86_64` for Intel Macs
 ( → About This Mac shows which chip you have).
+
+The archive extracts to a single `exam-forge-vX.Y.Z-<target>` folder that
+contains the app:
 
 ```bash
 tar xzf exam-forge-vX.Y.Z-aarch64-apple-darwin.tar.gz
@@ -48,13 +53,17 @@ cd exam-forge-vX.Y.Z-aarch64-apple-darwin
 If Gatekeeper blocks the app because it is from an unidentified developer,
 do one of the following:
 
-- Right-click (or Control-click) `exam-forge` in Finder and choose **Open**.
-- On macOS 15 or newer: try to open it once, then go to **System Settings →
-  Privacy & Security** and click **Open Anyway**.
+- On macOS 14 (Sonoma) or older: right-click (or Control-click)
+  `exam-forge` in Finder and choose **Open**.
+- On macOS 15 (Sequoia) or newer: try to open it once, then go to
+  **System Settings → Privacy & Security** and click **Open Anyway**.
 - Or remove the quarantine flag in Terminal:
   `xattr -d com.apple.quarantine ./exam-forge`
 
 ### Linux
+
+The archive extracts to a single `exam-forge-vX.Y.Z-x86_64-unknown-linux-gnu`
+folder that contains the app:
 
 ```bash
 tar xzf exam-forge-vX.Y.Z-x86_64-unknown-linux-gnu.tar.gz
@@ -76,9 +85,12 @@ sha256sum -c exam-forge-vX.Y.Z-x86_64-unknown-linux-gnu.tar.gz.sha256   # Linux
 shasum -a 256 -c exam-forge-vX.Y.Z-aarch64-apple-darwin.tar.gz.sha256   # macOS
 ```
 
-On Windows (PowerShell), compare the output of
-`Get-FileHash exam-forge-vX.Y.Z-x86_64-pc-windows-msvc.zip` with the hash in
-the `.sha256` file.
+On Windows, run this in PowerShell in the download folder; it prints `True`
+if the file is intact:
+
+```powershell
+(Get-FileHash .\exam-forge-vX.Y.Z-x86_64-pc-windows-msvc.zip -Algorithm SHA256).Hash.ToLower() -eq (Get-Content .\exam-forge-vX.Y.Z-x86_64-pc-windows-msvc.zip.sha256).Split(' ')[0]
+```
 
 ## Build from source
 

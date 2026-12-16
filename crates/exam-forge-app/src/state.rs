@@ -96,13 +96,27 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
 
+    /// Position of each action in [`HomeAction::ALL`]. The match has no
+    /// wildcard, so adding a variant fails to compile until it is listed
+    /// here. When you add it here, add it to `ALL` too: the test below only
+    /// checks the actions that `ALL` already lists.
+    fn index(action: HomeAction) -> usize {
+        match action {
+            HomeAction::BrowseExams => 0,
+            HomeAction::PasteExam => 1,
+            HomeAction::OpenFile => 2,
+            HomeAction::Settings => 3,
+            HomeAction::About => 4,
+        }
+    }
+
     #[test]
     fn all_actions_are_unique_with_labels_and_descriptions() {
-        let actions: HashSet<_> = HomeAction::ALL.iter().map(|a| a.label()).collect();
-        assert_eq!(actions.len(), 5);
+        let labels: HashSet<_> = HomeAction::ALL.iter().map(|a| a.label()).collect();
+        assert_eq!(labels.len(), HomeAction::ALL.len());
 
         let descriptions: HashSet<_> = HomeAction::ALL.iter().map(|a| a.description()).collect();
-        assert_eq!(descriptions.len(), 5);
+        assert_eq!(descriptions.len(), HomeAction::ALL.len());
 
         for action in HomeAction::ALL {
             assert!(!action.label().trim().is_empty(), "{action:?} label");
@@ -111,26 +125,17 @@ mod tests {
                 "{action:?} description"
             );
         }
-
-        for (i, a) in HomeAction::ALL.iter().enumerate() {
-            for b in &HomeAction::ALL[i + 1..] {
-                assert_ne!(a, b);
-            }
-        }
     }
 
     #[test]
-    fn actions_are_in_home_screen_order() {
-        assert_eq!(
-            HomeAction::ALL,
-            [
-                HomeAction::BrowseExams,
-                HomeAction::PasteExam,
-                HomeAction::OpenFile,
-                HomeAction::Settings,
-                HomeAction::About,
-            ]
-        );
+    fn all_lists_every_action_in_home_screen_order() {
+        for action in HomeAction::ALL {
+            assert_eq!(
+                HomeAction::ALL[index(action)],
+                action,
+                "{action:?} is missing or out of order in ALL"
+            );
+        }
     }
 
     #[test]

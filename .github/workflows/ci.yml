@@ -31,10 +31,10 @@ jobs:
         run: cargo fmt --all --check
 
       - name: cargo clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: cargo test
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
 
   build:
     name: build (${{ matrix.os }})
@@ -51,4 +51,4 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: cargo build
-        run: cargo build -p exam-forge-app
+        run: cargo build --locked -p exam-forge-app
