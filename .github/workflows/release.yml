@@ -1,0 +1,147 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Runs once, on Linux, before any build. For tag pushes it checks that the
+  # tag matches the app version; for other runs (workflow_dispatch) it
+  # succeeds without checking so the builds still run.
+  check-version:
+    name: check tag matches app version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Check tag matches app version
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          crate_version="$(cargo metadata --format-version 1 --no-deps \
+            | jq -r '.packages[] | select(.name == "exam-forge-app") | .version' \
+            | tr -d '\r')"
+          tag_version="${TAG#v}"
+          if [ "$tag_version" != "$crate_version" ]; then
+            echo "::error::Tag $TAG does not match exam-forge-app version $crate_version"
+            exit 1
+          fi
+          echo "Tag $TAG matches exam-forge-app version $crate_version"
+
+  build:
+    name: build (${{ matrix.target }})
+    needs: check-version
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Pinned to an older Ubuntu so the binary links against an older
+          # glibc and therefore runs on more Linux distributions.
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            archive: tar.gz
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: zip
+          # Pinned (not macos-latest) so a runner image change cannot silently
+          # change the SDK or minimum macOS version of release builds. The
+          # Apple Silicon runner cross-compiles the Intel build as well.
+          - os: macos-14
+            target: aarch64-apple-darwin
+            archive: tar.gz
+          - os: macos-14
+            target: x86_64-apple-darwin
+            archive: tar.gz
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Set archive name
+        shell: bash
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          # Branch names may contain '/', which is not allowed in file names.
+          ref="${REF_NAME//\//-}"
+          echo "ARCHIVE_DIR=exam-forge-${ref}-${TARGET}" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: cargo build --release --locked -p exam-forge-app --target ${{ matrix.target }}
+
+      - name: Package (tar.gz)
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          mkdir "$ARCHIVE_DIR"
+          cp "target/$TARGET/release/exam-forge" README.md LICENSE "$ARCHIVE_DIR/"
+          tar czf "$ARCHIVE_DIR.tar.gz" "$ARCHIVE_DIR"
+          shasum -a 256 "$ARCHIVE_DIR.tar.gz" > "$ARCHIVE_DIR.tar.gz.sha256"
+          echo "ASSET=$ARCHIVE_DIR.tar.gz" >> "$GITHUB_ENV"
+
+      - name: Package (zip)
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          New-Item -ItemType Directory -Path $env:ARCHIVE_DIR | Out-Null
+          Copy-Item "target/$env:TARGET/release/exam-forge.exe", README.md, LICENSE -Destination $env:ARCHIVE_DIR
+          $zip = "$env:ARCHIVE_DIR.zip"
+          # Passing the folder (not its contents) keeps a single top-level
+          # exam-forge-... folder in the zip, matching the tar.gz layout.
+          Compress-Archive -Path $env:ARCHIVE_DIR -DestinationPath $zip
+          $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
+          [IO.File]::WriteAllText("$PWD/$zip.sha256", "$hash  $zip`n")
+          "ASSET=$zip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exam-forge-${{ matrix.target }}
+          path: |
+            ${{ env.ASSET }}
+            ${{ env.ASSET }}.sha256
+          if-no-files-found: error
+
+  release:
+    name: GitHub release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true

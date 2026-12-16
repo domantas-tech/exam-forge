@@ -1,0 +1,25 @@
+[package]
+name = "exam-forge-app"
+version = "0.1.0"
+description = "Exam Forge desktop app"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "exam-forge"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.38.1", default-features = false, features = [
+    "glow",
+    "default_fonts",
+    "x11",
+    "wayland",
+    "accesskit",
+    "clipboard",
+] }
+
+[lints]
+workspace = true
