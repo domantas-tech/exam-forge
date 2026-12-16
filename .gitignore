@@ -1,0 +1,7 @@
+# Build output
+/target
+
+# Claude Code workflow files: kept local only, never published
+CLAUDE.md
+CLAUDE.local.md
+.claude/
