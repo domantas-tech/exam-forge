@@ -11,8 +11,8 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(APP_NAME)
-            .with_inner_size([900.0, 640.0])
-            .with_min_inner_size([480.0, 360.0]),
+            .with_inner_size([1000.0, 700.0])
+            .with_min_inner_size([640.0, 420.0]),
         ..Default::default()
     };
 

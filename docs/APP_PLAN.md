@@ -43,6 +43,32 @@ detect this by itself, so it helps the user check:
 - Mark each as "checked". Allow quick inline fixes of a cell or a line,
   re-validated on save.
 
+### 4. Library
+The app keeps the user's exams in a local library and opens on it.
+
+- A side menu (Library, Import, Settings, About); the Library is the
+  default screen.
+- Stored in a local SQLite database in the platform data folder; works
+  fully offline.
+- List, open and delete exams. Each entry shows its title, number of
+  questions, time limit, pass mark and source.
+- The built-in ISTQB CTFL v4.0 Sample Exam A excerpt
+  (`docs/examples/istqb-ctfl-sample-a-excerpt.md`) ships with the app, is
+  always listed first and cannot be deleted. User exams follow,
+  sorted by title.
+
+### 5. Practice mode
+Instant-feedback practice over all questions of an exam, in file order.
+
+- One question at a time with progress ("Question 3 / 6"), the stem and its
+  options; the hint "Select N options" tells how many to pick.
+- "Check" locks the answer, marks the correct options green and a wrong
+  pick red, and shows the explanation with its per-option notes.
+- Previous / Next, then a score screen: points, percent, pass/fail when the
+  exam has a pass mark, and how each question went. Scoring follows
+  TEMPLATE_SPEC §3.7 (exact set only, no partial credit; unchecked
+  questions earn nothing). "Retry" starts again.
+
 ## Proposed (to confirm)
 
 - **Automatic source check (extends feature 3):** the user attaches the
@@ -57,18 +83,17 @@ detect this by itself, so it helps the user check:
   Limits: scanned (image-only) PDFs have no text to compare against, and
   text inside diagrams can't be checked.
 
-- **Practice modes:** Exam mode (timed, no feedback until the end, uses
-  `time_limit_minutes` / `pass_percent`), Practice mode (instant feedback
-  and explanation after each question), Review mode (go through answers and
-  explanations).
+- **More practice modes (extends feature 5):** Exam mode (timed, no
+  feedback until the end, uses `time_limit_minutes` / `pass_percent`) and
+  Review mode (go through answers and explanations).
 - **Section choice:** main exam, additional questions, or all; optional
   shuffling of question order (option order stays fixed, because options
   like "i and iv" depend on it).
-- **Results:** score, pass/fail, per-question review, breakdown by
-  learning objective and K-level when present.
+- **Results (extends feature 5):** per-question review from the score
+  screen, breakdown by learning objective and K-level when present.
 - **History:** past attempts per exam, plus "retry only the questions I got
   wrong".
-- **Library:** list, rename, delete and re-import exams.
+- **Library (extends feature 4):** rename and re-import exams.
 
 ## Open technical decisions
 
@@ -79,9 +104,13 @@ detect this by itself, so it helps the user check:
   offline binary. Immediate mode suits the crop tool (custom drawing via
   `Painter`); images are shown as textures and tables can use `egui_extras`
   later.
+- **Local storage: SQLite via `rusqlite` (bundled) in the platform data
+  folder.** The raw EFF text is stored and re-parsed when an exam is
+  opened, so the parser stays the single source of truth. The schema is
+  versioned with `PRAGMA user_version`; a library from a newer app version
+  is refused rather than changed.
 
 ### Still open
 
 - PDF rendering library for the crop tool and the compare screen (must work
   offline and be bundled with the app).
-- Local storage format for the library and history.

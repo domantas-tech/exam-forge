@@ -1,0 +1,624 @@
+//! The local exam library: a SQLite database in the platform data folder.
+//!
+//! Each exam is stored as its raw EFF text and re-parsed when it is opened,
+//! so the parser stays the single source of truth for the format
+//! (`docs/TEMPLATE_SPEC.md`). A few header fields are copied into their own
+//! columns so the library list can be shown without parsing every exam.
+//!
+//! The built-in ISTQB CTFL excerpt is compiled into the app and written to
+//! the database every time it is opened, so it is always present and always
+//! listed first. Built-in exams cannot be deleted.
+//!
+//! This module has no GUI dependencies and is unit-tested directly.
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rusqlite::{Connection, OptionalExtension, Row, params};
+
+/// Database row ID of an exam.
+pub type ExamId = i64;
+
+/// Stable key of the built-in ISTQB CTFL excerpt.
+pub const BUILTIN_CTFL_KEY: &str = "istqb-ctfl-v4-sample-a-excerpt";
+
+/// EFF text of the built-in ISTQB CTFL excerpt.
+const CTFL_EFF: &str = include_str!("../../../docs/examples/istqb-ctfl-sample-a-excerpt.md");
+
+/// Current database schema version, stored in `PRAGMA user_version`.
+const SCHEMA_VERSION: i32 = 1;
+
+/// File name of the library database inside the data folder.
+const DB_FILE_NAME: &str = "library.sqlite3";
+
+/// Columns read for an [`ExamSummary`], in the order `summary_from_row`
+/// expects.
+const SUMMARY_COLUMNS: &str = "id, title, source, description, question_count, \
+     time_limit_minutes, pass_percent, builtin, added_at";
+
+/// What the library list shows about one exam.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExamSummary {
+    pub id: ExamId,
+    pub title: String,
+    pub source: Option<String>,
+    pub description: Option<String>,
+    pub question_count: u32,
+    pub time_limit_minutes: Option<u32>,
+    pub pass_percent: Option<u8>,
+    /// Built-in exams ship with the app and cannot be deleted.
+    pub builtin: bool,
+    /// Seconds since the Unix epoch.
+    pub added_at: i64,
+}
+
+/// A stored exam, parsed and ready to use.
+#[derive(Debug, Clone)]
+pub struct StoredExam {
+    pub summary: ExamSummary,
+    pub exam: eff::Exam,
+}
+
+/// Something went wrong with the library.
+#[derive(Debug)]
+pub enum LibraryError {
+    /// The system has no folder for app data.
+    NoDataDir,
+    /// The library folder could not be created.
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    /// The database reported an error.
+    Db(rusqlite::Error),
+    /// The exam text has errors; one message per error.
+    Invalid(Vec<String>),
+    /// No exam with this ID.
+    NotFound(ExamId),
+    /// Built-in exams cannot be changed or deleted.
+    BuiltinReadOnly,
+    /// A stored exam could not be read back. `id` is `None` for the
+    /// built-in exam compiled into the app.
+    Corrupt { id: Option<ExamId>, message: String },
+    /// The database was created by a newer version of the app.
+    NewerSchema(i32),
+}
+
+impl fmt::Display for LibraryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LibraryError::NoDataDir => f.write_str(
+                "Could not find a folder for app data on this system, so the exam library \
+                 cannot be stored.",
+            ),
+            LibraryError::Io { path, source } => write!(
+                f,
+                "Could not create the library folder \"{}\": {source}",
+                path.display()
+            ),
+            LibraryError::Db(err) => write!(f, "The exam library database failed: {err}"),
+            LibraryError::Invalid(errors) => {
+                let count = errors.len();
+                let noun = if count == 1 { "error" } else { "errors" };
+                write!(f, "The exam was not added because it has {count} {noun}:")?;
+                for error in errors {
+                    write!(f, "\n- {error}")?;
+                }
+                Ok(())
+            }
+            LibraryError::NotFound(id) => write!(f, "Exam #{id} is no longer in the library."),
+            LibraryError::BuiltinReadOnly => {
+                f.write_str("Built-in exams are part of the app and cannot be deleted.")
+            }
+            LibraryError::Corrupt {
+                id: Some(id),
+                message,
+            } => write!(
+                f,
+                "Exam #{id} in the library is damaged and cannot be opened: {message}"
+            ),
+            LibraryError::Corrupt { id: None, message } => {
+                write!(f, "The built-in exam is damaged: {message}")
+            }
+            LibraryError::NewerSchema(version) => write!(
+                f,
+                "The exam library was created by a newer version of Exam Forge (schema \
+                 version {version}). Update the app to open it."
+            ),
+        }
+    }
+}
+
+impl std::error::Error for LibraryError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            LibraryError::Io { source, .. } => Some(source),
+            LibraryError::Db(err) => Some(err),
+            _ => None,
+        }
+    }
+}
+
+impl From<rusqlite::Error> for LibraryError {
+    fn from(err: rusqlite::Error) -> Self {
+        LibraryError::Db(err)
+    }
+}
+
+/// Raw column values of a summary row, before range checks.
+struct RawSummary {
+    id: i64,
+    title: String,
+    source: Option<String>,
+    description: Option<String>,
+    question_count: i64,
+    time_limit_minutes: Option<i64>,
+    pass_percent: Option<i64>,
+    builtin: i64,
+    added_at: i64,
+}
+
+fn raw_summary_from_row(row: &Row<'_>) -> rusqlite::Result<RawSummary> {
+    Ok(RawSummary {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        source: row.get(2)?,
+        description: row.get(3)?,
+        question_count: row.get(4)?,
+        time_limit_minutes: row.get(5)?,
+        pass_percent: row.get(6)?,
+        builtin: row.get(7)?,
+        added_at: row.get(8)?,
+    })
+}
+
+impl RawSummary {
+    /// Converts database integers to their real types, reporting values out
+    /// of range as a damaged row.
+    fn into_summary(self) -> Result<ExamSummary, LibraryError> {
+        let id = self.id;
+        let corrupt = |field: &str, value: i64| LibraryError::Corrupt {
+            id: Some(id),
+            message: format!("invalid {field} value {value}"),
+        };
+        let question_count = u32::try_from(self.question_count)
+            .map_err(|_| corrupt("question count", self.question_count))?;
+        let time_limit_minutes = self
+            .time_limit_minutes
+            .map(|v| u32::try_from(v).map_err(|_| corrupt("time limit", v)))
+            .transpose()?;
+        let pass_percent = self
+            .pass_percent
+            .map(|v| u8::try_from(v).map_err(|_| corrupt("pass mark", v)))
+            .transpose()?;
+        Ok(ExamSummary {
+            id,
+            title: self.title,
+            source: self.source,
+            description: self.description,
+            question_count,
+            time_limit_minutes,
+            pass_percent,
+            builtin: self.builtin != 0,
+            added_at: self.added_at,
+        })
+    }
+}
+
+/// Parses EFF text, returning the exam or one message per error. Warnings
+/// are allowed.
+fn parse(text: &str) -> Result<eff::Exam, Vec<String>> {
+    let outcome = eff::parse_eff(text);
+    let errors: Vec<String> = outcome.errors().map(ToString::to_string).collect();
+    match outcome.exam {
+        Some(exam) if errors.is_empty() => Ok(exam),
+        _ if errors.is_empty() => Err(vec!["The exam could not be read.".to_string()]),
+        _ => Err(errors),
+    }
+}
+
+fn now_unix_seconds() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_secs()).ok())
+        .unwrap_or(0)
+}
+
+/// The exam library.
+#[derive(Debug)]
+pub struct Library {
+    conn: Connection,
+    /// Database file, or `None` for an in-memory library.
+    path: Option<PathBuf>,
+}
+
+impl Library {
+    /// Where the library is stored by default: `library.sqlite3` in the
+    /// platform data folder.
+    pub fn default_path() -> Result<PathBuf, LibraryError> {
+        directories::ProjectDirs::from("", "", "exam-forge")
+            .map(|dirs| dirs.data_dir().join(DB_FILE_NAME))
+            .ok_or(LibraryError::NoDataDir)
+    }
+
+    /// Opens (or creates) the library at `path`, creating its folder,
+    /// upgrading the schema and adding the built-in exams.
+    pub fn open(path: &Path) -> Result<Self, LibraryError> {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent).map_err(|source| LibraryError::Io {
+                path: parent.to_path_buf(),
+                source,
+            })?;
+        }
+        let conn = Connection::open(path)?;
+        Self::from_connection(conn, Some(path.to_path_buf()))
+    }
+
+    /// Opens an empty library that lives only in memory (with the built-in
+    /// exams).
+    pub fn open_in_memory() -> Result<Self, LibraryError> {
+        Self::from_connection(Connection::open_in_memory()?, None)
+    }
+
+    fn from_connection(conn: Connection, path: Option<PathBuf>) -> Result<Self, LibraryError> {
+        let mut library = Library { conn, path };
+        library.migrate()?;
+        library.seed_builtins()?;
+        Ok(library)
+    }
+
+    /// The database file, or `None` for an in-memory library.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// All exams: built-in ones first, then by title (case-insensitive).
+    pub fn list(&self) -> Result<Vec<ExamSummary>, LibraryError> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {SUMMARY_COLUMNS} FROM exams \
+             ORDER BY builtin DESC, title COLLATE NOCASE, id"
+        ))?;
+        let rows = stmt.query_map([], raw_summary_from_row)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?.into_summary()?);
+        }
+        Ok(out)
+    }
+
+    /// Loads and parses one exam.
+    pub fn get(&self, id: ExamId) -> Result<StoredExam, LibraryError> {
+        let found = self
+            .conn
+            .query_row(
+                &format!("SELECT {SUMMARY_COLUMNS}, eff_text FROM exams WHERE id = ?1"),
+                params![id],
+                |row| Ok((raw_summary_from_row(row)?, row.get::<_, String>(9)?)),
+            )
+            .optional()?;
+        let (raw, text) = found.ok_or(LibraryError::NotFound(id))?;
+        let summary = raw.into_summary()?;
+        let exam = parse(&text).map_err(|errors| LibraryError::Corrupt {
+            id: Some(id),
+            message: errors.join("; "),
+        })?;
+        Ok(StoredExam { summary, exam })
+    }
+
+    /// Validates EFF text and adds it to the library. Errors reject the
+    /// exam with [`LibraryError::Invalid`]; warnings are allowed.
+    pub fn insert(&mut self, eff_text: &str) -> Result<ExamId, LibraryError> {
+        let exam = parse(eff_text).map_err(LibraryError::Invalid)?;
+        self.conn.execute(
+            "INSERT INTO exams (builtin_key, title, source, description, question_count, \
+             time_limit_minutes, pass_percent, builtin, eff_text, added_at) \
+             VALUES (NULL, ?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8)",
+            params![
+                exam.title,
+                exam.source,
+                exam.description,
+                exam.question_count,
+                exam.time_limit_minutes,
+                exam.pass_percent,
+                eff_text,
+                now_unix_seconds(),
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Deletes a user exam. Built-in exams are refused.
+    pub fn delete(&mut self, id: ExamId) -> Result<(), LibraryError> {
+        let builtin: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT builtin FROM exams WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match builtin {
+            None => Err(LibraryError::NotFound(id)),
+            Some(b) if b != 0 => Err(LibraryError::BuiltinReadOnly),
+            Some(_) => {
+                self.conn
+                    .execute("DELETE FROM exams WHERE id = ?1", params![id])?;
+                Ok(())
+            }
+        }
+    }
+
+    /// Creates or upgrades the schema. A database from a newer app version
+    /// is left untouched.
+    fn migrate(&mut self) -> Result<(), LibraryError> {
+        let version: i32 = self
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if version > SCHEMA_VERSION {
+            return Err(LibraryError::NewerSchema(version));
+        }
+        if version == 0 {
+            let tx = self.conn.transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE exams (
+                    id INTEGER PRIMARY KEY,
+                    builtin_key TEXT UNIQUE,
+                    title TEXT NOT NULL,
+                    source TEXT,
+                    description TEXT,
+                    question_count INTEGER NOT NULL,
+                    time_limit_minutes INTEGER,
+                    pass_percent INTEGER,
+                    builtin INTEGER NOT NULL DEFAULT 0,
+                    eff_text TEXT NOT NULL,
+                    added_at INTEGER NOT NULL
+                );",
+            )?;
+            tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
+            tx.commit()?;
+        }
+        Ok(())
+    }
+
+    /// Writes the built-in exams, replacing older copies. Safe to run on
+    /// every start.
+    fn seed_builtins(&mut self) -> Result<(), LibraryError> {
+        let exam = parse(CTFL_EFF).map_err(|errors| LibraryError::Corrupt {
+            id: None,
+            message: errors.join("; "),
+        })?;
+        self.conn.execute(
+            "INSERT INTO exams (builtin_key, title, source, description, question_count, \
+             time_limit_minutes, pass_percent, builtin, eff_text, added_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8, ?9) \
+             ON CONFLICT(builtin_key) DO UPDATE SET \
+             title = excluded.title, source = excluded.source, \
+             description = excluded.description, question_count = excluded.question_count, \
+             time_limit_minutes = excluded.time_limit_minutes, \
+             pass_percent = excluded.pass_percent, builtin = 1, eff_text = excluded.eff_text",
+            params![
+                BUILTIN_CTFL_KEY,
+                exam.title,
+                exam.source,
+                exam.description,
+                exam.question_count,
+                exam.time_limit_minutes,
+                exam.pass_percent,
+                CTFL_EFF,
+                now_unix_seconds(),
+            ],
+        )?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VALID_MINIMAL: &str = include_str!("../../../tests/fixtures/valid-minimal.md");
+    const VALID_WARNINGS: &str = include_str!("../../../tests/fixtures/valid-warnings.md");
+    const INVALID_STRUCTURE: &str = include_str!("../../../tests/fixtures/invalid-structure.md");
+
+    const ALPHA_EXAM: &str = "@exam-forge 1\ntitle: AAA first alphabetically\n\
+                              question_count: 1\n@question 1\n@stem\nQ?\n@options\na) A\nb) B\n\
+                              @answer a\n@end-exam\n";
+
+    fn memory() -> Library {
+        Library::open_in_memory().unwrap()
+    }
+
+    fn count(lib: &Library) -> usize {
+        lib.list().unwrap().len()
+    }
+
+    #[test]
+    fn builtin_eff_parses_without_errors() {
+        assert!(parse(CTFL_EFF).is_ok());
+    }
+
+    #[test]
+    fn seed_creates_builtin_ctfl_first() {
+        let lib = memory();
+        let list = lib.list().unwrap();
+        assert_eq!(list.len(), 1);
+        let first = &list[0];
+        assert!(first.builtin);
+        assert!(first.title.starts_with("ISTQB CTFL"), "{}", first.title);
+        assert_eq!(first.question_count, 6);
+        assert_eq!(first.time_limit_minutes, Some(60));
+        assert_eq!(first.pass_percent, Some(65));
+
+        let stored = lib.get(first.id).unwrap();
+        assert_eq!(stored.exam.questions().count(), 6);
+        assert_eq!(stored.summary, *first);
+    }
+
+    #[test]
+    fn seed_is_idempotent() {
+        let mut lib = memory();
+        let before = lib.list().unwrap();
+        lib.seed_builtins().unwrap();
+        lib.seed_builtins().unwrap();
+        assert_eq!(lib.list().unwrap(), before);
+    }
+
+    #[test]
+    fn reopen_file_db_keeps_user_exams_and_single_builtin() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested").join("library.sqlite3");
+
+        let user_id = {
+            let mut lib = Library::open(&path).unwrap();
+            assert_eq!(lib.path(), Some(path.as_path()));
+            lib.insert(VALID_MINIMAL).unwrap()
+        };
+
+        let lib = Library::open(&path).unwrap();
+        let list = lib.list().unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list.iter().filter(|e| e.builtin).count(), 1);
+        assert!(list[0].builtin);
+        assert_eq!(list[1].id, user_id);
+        assert_eq!(list[1].title, "Minimal exam");
+    }
+
+    #[test]
+    fn builtin_sorts_before_user_exams_even_alphabetically() {
+        let mut lib = memory();
+        lib.insert(ALPHA_EXAM).unwrap();
+        lib.insert(VALID_MINIMAL).unwrap();
+        let titles: Vec<_> = lib.list().unwrap().into_iter().map(|e| e.title).collect();
+        assert!(titles[0].starts_with("ISTQB CTFL"), "{titles:?}");
+        assert_eq!(titles[1], "AAA first alphabetically");
+        assert_eq!(titles[2], "Minimal exam");
+    }
+
+    #[test]
+    fn insert_valid_exam_roundtrips() {
+        let mut lib = memory();
+        let id = lib.insert(VALID_MINIMAL).unwrap();
+        let stored = lib.get(id).unwrap();
+        assert_eq!(stored.summary.id, id);
+        assert_eq!(stored.summary.title, "Minimal exam");
+        assert_eq!(stored.summary.question_count, 1);
+        assert_eq!(stored.summary.source, None);
+        assert_eq!(stored.summary.time_limit_minutes, None);
+        assert_eq!(stored.summary.pass_percent, None);
+        assert!(!stored.summary.builtin);
+        assert!(stored.summary.added_at > 0);
+        assert_eq!(stored.exam, eff::parse_eff(VALID_MINIMAL).exam.unwrap());
+    }
+
+    #[test]
+    fn insert_invalid_exam_is_rejected_with_messages() {
+        let mut lib = memory();
+        let before = count(&lib);
+        let err = lib.insert(INVALID_STRUCTURE).unwrap_err();
+        match &err {
+            LibraryError::Invalid(messages) => {
+                assert!(!messages.is_empty());
+                assert!(messages.iter().all(|m| m.starts_with('E')), "{messages:?}");
+            }
+            other => panic!("expected Invalid, got {other:?}"),
+        }
+        assert!(err.to_string().contains("was not added"));
+        assert_eq!(count(&lib), before);
+    }
+
+    #[test]
+    fn insert_with_warnings_is_accepted() {
+        let mut lib = memory();
+        assert!(eff::parse_eff(VALID_WARNINGS).warnings().next().is_some());
+        let id = lib.insert(VALID_WARNINGS).unwrap();
+        assert_eq!(lib.get(id).unwrap().summary.title, "Warnings exam");
+    }
+
+    #[test]
+    fn delete_user_exam_works() {
+        let mut lib = memory();
+        let id = lib.insert(VALID_MINIMAL).unwrap();
+        assert_eq!(count(&lib), 2);
+        lib.delete(id).unwrap();
+        assert_eq!(count(&lib), 1);
+        assert!(matches!(lib.get(id), Err(LibraryError::NotFound(x)) if x == id));
+    }
+
+    #[test]
+    fn delete_builtin_is_refused() {
+        let mut lib = memory();
+        let id = lib.list().unwrap()[0].id;
+        assert!(matches!(lib.delete(id), Err(LibraryError::BuiltinReadOnly)));
+        assert_eq!(count(&lib), 1);
+    }
+
+    #[test]
+    fn delete_missing_is_not_found() {
+        let mut lib = memory();
+        assert!(matches!(
+            lib.delete(9999),
+            Err(LibraryError::NotFound(9999))
+        ));
+    }
+
+    #[test]
+    fn get_missing_is_not_found() {
+        let lib = memory();
+        let err = lib.get(4242).unwrap_err();
+        assert!(matches!(err, LibraryError::NotFound(4242)));
+        assert!(err.to_string().contains("4242"));
+    }
+
+    #[test]
+    fn corrupt_row_reports_corrupt() {
+        let mut lib = memory();
+        let id = lib.insert(VALID_MINIMAL).unwrap();
+        lib.conn
+            .execute(
+                "UPDATE exams SET eff_text = 'not an exam' WHERE id = ?1",
+                params![id],
+            )
+            .unwrap();
+        assert!(matches!(
+            lib.get(id),
+            Err(LibraryError::Corrupt { id: Some(x), .. }) if x == id
+        ));
+
+        // Out-of-range numbers are reported too, by list() and get().
+        lib.conn
+            .execute(
+                "UPDATE exams SET question_count = -1 WHERE id = ?1",
+                params![id],
+            )
+            .unwrap();
+        assert!(matches!(lib.list(), Err(LibraryError::Corrupt { .. })));
+        assert!(matches!(lib.get(id), Err(LibraryError::Corrupt { .. })));
+    }
+
+    #[test]
+    fn newer_schema_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.sqlite3");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("PRAGMA user_version = 99;").unwrap();
+        }
+
+        let err = Library::open(&path).unwrap_err();
+        assert!(matches!(err, LibraryError::NewerSchema(99)));
+        assert!(err.to_string().contains("newer version"));
+
+        // The database was not touched.
+        let conn = Connection::open(&path).unwrap();
+        let tables: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(tables, 0);
+    }
+}
