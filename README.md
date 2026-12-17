@@ -8,7 +8,8 @@ practice exams.
 
 - `crates/eff` — pure parser library for EFF v1 (no GUI, no network).
 - `crates/exam-forge-app` — the desktop app (egui/eframe), binary name
-  `exam-forge`.
+  `exam-forge`. It keeps its exam library in `library.sqlite3` in the
+  platform data folder (shown under Settings in the app).
 - `tests/fixtures` — valid and invalid EFF files used by the parser tests.
 - `docs/examples` — complete example exams.
 

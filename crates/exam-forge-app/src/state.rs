@@ -1,59 +1,67 @@
-//! GUI-independent app state: which screen is shown and what the user can do
-//! from the home screen.
+//! GUI-independent app state: which screen is shown, which side-menu entry
+//! is active, and the running practice session.
+
+use crate::library::ExamId;
+use crate::practice::PracticeSession;
 
 /// Human-readable app name, used for the window title and headings.
 pub const APP_NAME: &str = "Exam Forge";
 
-/// One-line description shown under the app name on the home screen.
+/// One-line description of the app.
 pub const APP_TAGLINE: &str = "Turn exam files into interactive practice exams — fully offline.";
 
 /// App version, taken from the crate version at compile time.
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// An action the user can start from the home screen.
+/// An entry in the side menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HomeAction {
-    /// Browse the exams stored in the local library.
-    BrowseExams,
-    /// Paste an AI reply containing an exam.
-    PasteExam,
-    /// Open an exam file from disk.
-    OpenFile,
-    /// Change app settings.
+pub enum NavItem {
+    /// The exams stored in the local library.
+    Library,
+    /// Add an exam by pasting an AI reply or opening a file.
+    Import,
+    /// App settings.
     Settings,
-    /// Show information about the app.
+    /// Information about the app.
     About,
 }
 
-impl HomeAction {
-    /// All home actions, in the order they are shown on the home screen.
-    pub const ALL: [HomeAction; 5] = [
-        HomeAction::BrowseExams,
-        HomeAction::PasteExam,
-        HomeAction::OpenFile,
-        HomeAction::Settings,
-        HomeAction::About,
+impl NavItem {
+    /// All side-menu entries, in the order they are shown.
+    pub const ALL: [NavItem; 4] = [
+        NavItem::Library,
+        NavItem::Import,
+        NavItem::Settings,
+        NavItem::About,
     ];
 
-    /// Short button label.
+    /// Short menu label.
     pub fn label(self) -> &'static str {
         match self {
-            HomeAction::BrowseExams => "Browse exams",
-            HomeAction::PasteExam => "Paste exam",
-            HomeAction::OpenFile => "Open file…",
-            HomeAction::Settings => "Settings",
-            HomeAction::About => "About",
+            NavItem::Library => "Library",
+            NavItem::Import => "Import",
+            NavItem::Settings => "Settings",
+            NavItem::About => "About",
         }
     }
 
     /// One-line description, shown as a tooltip.
     pub fn description(self) -> &'static str {
         match self {
-            HomeAction::BrowseExams => "See the exams saved in your local library.",
-            HomeAction::PasteExam => "Paste an AI reply that contains an exam and import it.",
-            HomeAction::OpenFile => "Import an exam from a .md, .zip or .pdf file.",
-            HomeAction::Settings => "Change how Exam Forge looks and behaves.",
-            HomeAction::About => "Version and information about Exam Forge.",
+            NavItem::Library => "The exams saved in your local library.",
+            NavItem::Import => "Add an exam by pasting an AI reply or opening a file.",
+            NavItem::Settings => "Change how Exam Forge looks and behaves.",
+            NavItem::About => "Version and information about Exam Forge.",
+        }
+    }
+
+    /// The screen this entry opens.
+    fn screen(self) -> Screen {
+        match self {
+            NavItem::Library => Screen::Library,
+            NavItem::Import => Screen::Import,
+            NavItem::Settings => Screen::Settings,
+            NavItem::About => Screen::About,
         }
     }
 }
@@ -61,17 +69,39 @@ impl HomeAction {
 /// The screen currently shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Screen {
-    /// The home screen with one button per [`HomeAction`].
+    /// The list of exams in the library.
     #[default]
-    Home,
-    /// A screen that is not built yet, opened from a home action.
-    Placeholder(HomeAction),
+    Library,
+    /// Details of one exam, with "Start practice".
+    ExamDetail(ExamId),
+    /// A running practice session.
+    Practice,
+    /// The score of the last practice session.
+    Results,
+    /// Adding an exam.
+    Import,
+    Settings,
+    About,
+    /// The library could not be opened.
+    StorageError,
+}
+
+/// A way of leaving a running practice session that waits for the user to
+/// confirm it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PendingLeave {
+    /// Open this side-menu entry. The session's answers are lost.
+    Navigate(NavItem),
+    /// Stop before the last question and show the score.
+    EndPractice,
 }
 
 /// Navigation state of the app.
 #[derive(Debug, Default)]
 pub struct AppState {
     screen: Screen,
+    practice: Option<PracticeSession>,
+    pending_leave: Option<PendingLeave>,
 }
 
 impl AppState {
@@ -80,14 +110,135 @@ impl AppState {
         self.screen
     }
 
-    /// Open the screen for a home action.
-    pub fn activate(&mut self, action: HomeAction) {
-        self.screen = Screen::Placeholder(action);
+    /// The side-menu entry to highlight for the current screen.
+    pub fn active_nav(&self) -> NavItem {
+        match self.screen {
+            Screen::Library
+            | Screen::ExamDetail(_)
+            | Screen::Practice
+            | Screen::Results
+            | Screen::StorageError => NavItem::Library,
+            Screen::Import => NavItem::Import,
+            Screen::Settings => NavItem::Settings,
+            Screen::About => NavItem::About,
+        }
     }
 
-    /// Return to the home screen.
-    pub fn go_home(&mut self) {
-        self.screen = Screen::Home;
+    /// Shows `screen`, dropping any unconfirmed request to leave practice.
+    fn set_screen(&mut self, screen: Screen) {
+        self.pending_leave = None;
+        self.screen = screen;
+    }
+
+    /// Opens a side-menu entry. Any practice session is dropped.
+    pub fn navigate(&mut self, item: NavItem) {
+        self.practice = None;
+        self.set_screen(item.screen());
+    }
+
+    /// The user clicked a side-menu entry.
+    ///
+    /// During practice, "Library" is already the active entry, so clicking
+    /// it does nothing. Another entry asks for confirmation first when the
+    /// session has answers that would be lost; without answers it opens
+    /// right away. On every other screen the entry opens right away.
+    pub fn request_navigate(&mut self, item: NavItem) {
+        if self.screen != Screen::Practice {
+            self.navigate(item);
+            return;
+        }
+        if item == NavItem::Library {
+            return;
+        }
+        if self
+            .practice
+            .as_ref()
+            .is_some_and(PracticeSession::has_answers)
+        {
+            self.pending_leave = Some(PendingLeave::Navigate(item));
+        } else {
+            self.navigate(item);
+        }
+    }
+
+    /// The user clicked "End now" during practice: ask for confirmation
+    /// before showing the score.
+    pub fn request_end_practice(&mut self) {
+        if self.screen == Screen::Practice && self.practice.is_some() {
+            self.pending_leave = Some(PendingLeave::EndPractice);
+        }
+    }
+
+    /// The request to leave practice that waits for confirmation, if any.
+    pub fn pending_leave(&self) -> Option<PendingLeave> {
+        self.pending_leave
+    }
+
+    /// Carries out the pending request to leave practice.
+    pub fn confirm_leave(&mut self) {
+        match self.pending_leave.take() {
+            Some(PendingLeave::Navigate(item)) => self.navigate(item),
+            Some(PendingLeave::EndPractice) => self.finish_practice(),
+            None => {}
+        }
+    }
+
+    /// Stays in practice.
+    pub fn cancel_leave(&mut self) {
+        self.pending_leave = None;
+    }
+
+    /// Shows the details of an exam. Any practice session is dropped.
+    pub fn open_exam(&mut self, id: ExamId) {
+        self.practice = None;
+        self.set_screen(Screen::ExamDetail(id));
+    }
+
+    /// Starts a practice session.
+    pub fn start_practice(&mut self, session: PracticeSession) {
+        self.practice = Some(session);
+        self.set_screen(Screen::Practice);
+    }
+
+    /// Clears the answers of the current session and starts it again from
+    /// the first question. Returns `false` (and does nothing) without a
+    /// session.
+    pub fn restart_practice(&mut self) -> bool {
+        let Some(session) = self.practice.as_mut() else {
+            return false;
+        };
+        session.restart();
+        self.set_screen(Screen::Practice);
+        true
+    }
+
+    /// The running (or just finished) practice session.
+    pub fn practice(&self) -> Option<&PracticeSession> {
+        self.practice.as_ref()
+    }
+
+    pub fn practice_mut(&mut self) -> Option<&mut PracticeSession> {
+        self.practice.as_mut()
+    }
+
+    /// Ends the practice session and shows its score. The session is kept
+    /// for the results screen. Does nothing without a session.
+    pub fn finish_practice(&mut self) {
+        if self.practice.is_some() {
+            self.set_screen(Screen::Results);
+        }
+    }
+
+    /// Returns to the library list, dropping any practice session.
+    pub fn back_to_library(&mut self) {
+        self.practice = None;
+        self.set_screen(Screen::Library);
+    }
+
+    /// Shows the storage error screen.
+    pub fn storage_failed(&mut self) {
+        self.practice = None;
+        self.set_screen(Screen::StorageError);
     }
 }
 
@@ -96,63 +247,241 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
 
-    /// Position of each action in [`HomeAction::ALL`]. The match has no
+    const CTFL: &str = include_str!("../../../docs/examples/istqb-ctfl-sample-a-excerpt.md");
+
+    fn session() -> PracticeSession {
+        let exam = eff::parse_eff(CTFL).exam.unwrap();
+        PracticeSession::new(7, &exam).unwrap()
+    }
+
+    /// Position of each entry in [`NavItem::ALL`]. The match has no
     /// wildcard, so adding a variant fails to compile until it is listed
     /// here. When you add it here, add it to `ALL` too: the test below only
-    /// checks the actions that `ALL` already lists.
-    fn index(action: HomeAction) -> usize {
-        match action {
-            HomeAction::BrowseExams => 0,
-            HomeAction::PasteExam => 1,
-            HomeAction::OpenFile => 2,
-            HomeAction::Settings => 3,
-            HomeAction::About => 4,
+    /// checks the entries that `ALL` already lists.
+    fn index(item: NavItem) -> usize {
+        match item {
+            NavItem::Library => 0,
+            NavItem::Import => 1,
+            NavItem::Settings => 2,
+            NavItem::About => 3,
         }
     }
 
     #[test]
-    fn all_actions_are_unique_with_labels_and_descriptions() {
-        let labels: HashSet<_> = HomeAction::ALL.iter().map(|a| a.label()).collect();
-        assert_eq!(labels.len(), HomeAction::ALL.len());
+    fn all_items_are_unique_with_labels_and_descriptions() {
+        let n = NavItem::ALL.len();
+        let labels: HashSet<_> = NavItem::ALL.iter().map(|a| a.label()).collect();
+        let descriptions: HashSet<_> = NavItem::ALL.iter().map(|a| a.description()).collect();
+        assert_eq!(labels.len(), n);
+        assert_eq!(descriptions.len(), n);
 
-        let descriptions: HashSet<_> = HomeAction::ALL.iter().map(|a| a.description()).collect();
-        assert_eq!(descriptions.len(), HomeAction::ALL.len());
-
-        for action in HomeAction::ALL {
-            assert!(!action.label().trim().is_empty(), "{action:?} label");
+        for item in NavItem::ALL {
+            assert!(!item.label().trim().is_empty(), "{item:?} label");
             assert!(
-                !action.description().trim().is_empty(),
-                "{action:?} description"
+                !item.description().trim().is_empty(),
+                "{item:?} description"
             );
         }
     }
 
     #[test]
-    fn all_lists_every_action_in_home_screen_order() {
-        for action in HomeAction::ALL {
+    fn all_lists_every_item_in_menu_order() {
+        for item in NavItem::ALL {
             assert_eq!(
-                HomeAction::ALL[index(action)],
-                action,
-                "{action:?} is missing or out of order in ALL"
+                NavItem::ALL[index(item)],
+                item,
+                "{item:?} is missing or out of order in ALL"
             );
         }
     }
 
     #[test]
-    fn default_screen_is_home() {
-        assert_eq!(AppState::default().screen(), Screen::Home);
-        assert_eq!(Screen::default(), Screen::Home);
+    fn defaults_to_library() {
+        let state = AppState::default();
+        assert_eq!(state.screen(), Screen::Library);
+        assert_eq!(Screen::default(), Screen::Library);
+        assert_eq!(state.active_nav(), NavItem::Library);
+        assert!(state.practice().is_none());
     }
 
     #[test]
-    fn activate_opens_placeholder_and_go_home_returns() {
-        for action in HomeAction::ALL {
+    fn navigate_opens_each_item() {
+        for item in NavItem::ALL {
             let mut state = AppState::default();
-            state.activate(action);
-            assert_eq!(state.screen(), Screen::Placeholder(action));
-            state.go_home();
-            assert_eq!(state.screen(), Screen::Home);
+            state.navigate(item);
+            assert_eq!(state.active_nav(), item);
         }
+        let mut state = AppState::default();
+        state.navigate(NavItem::Settings);
+        assert_eq!(state.screen(), Screen::Settings);
+        state.navigate(NavItem::Library);
+        assert_eq!(state.screen(), Screen::Library);
+    }
+
+    #[test]
+    fn open_exam_keeps_library_active() {
+        let mut state = AppState::default();
+        state.open_exam(3);
+        assert_eq!(state.screen(), Screen::ExamDetail(3));
+        assert_eq!(state.active_nav(), NavItem::Library);
+    }
+
+    #[test]
+    fn start_and_finish_practice() {
+        let mut state = AppState::default();
+        state.finish_practice();
+        assert_eq!(state.screen(), Screen::Library, "no session: no results");
+
+        state.open_exam(7);
+        state.start_practice(session());
+        assert_eq!(state.screen(), Screen::Practice);
+        assert_eq!(state.active_nav(), NavItem::Library);
+        assert!(state.practice_mut().unwrap().go_next());
+        assert_eq!(state.practice().unwrap().current_index(), 1);
+
+        state.finish_practice();
+        assert_eq!(state.screen(), Screen::Results);
+        assert_eq!(state.active_nav(), NavItem::Library);
+        assert_eq!(state.practice().unwrap().exam_id(), 7);
+    }
+
+    #[test]
+    fn navigate_drops_session() {
+        let mut state = AppState::default();
+        state.start_practice(session());
+        state.navigate(NavItem::About);
+        assert_eq!(state.screen(), Screen::About);
+        assert!(state.practice().is_none());
+    }
+
+    #[test]
+    fn back_to_library_clears_session() {
+        let mut state = AppState::default();
+        state.start_practice(session());
+        state.finish_practice();
+        state.back_to_library();
+        assert_eq!(state.screen(), Screen::Library);
+        assert!(state.practice().is_none());
+    }
+
+    #[test]
+    fn storage_failed_shows_error_under_library() {
+        let mut state = AppState::default();
+        state.start_practice(session());
+        state.storage_failed();
+        assert_eq!(state.screen(), Screen::StorageError);
+        assert_eq!(state.active_nav(), NavItem::Library);
+        assert!(state.practice().is_none());
+    }
+
+    #[test]
+    fn restart_practice_resets_in_place() {
+        let mut state = AppState::default();
+        assert!(!state.restart_practice(), "no session: nothing to restart");
+        assert_eq!(state.screen(), Screen::Library);
+
+        state.start_practice(session());
+        let s = state.practice_mut().unwrap();
+        s.toggle('b');
+        assert!(s.check().is_some());
+        assert!(s.go_next());
+        state.finish_practice();
+        assert_eq!(state.screen(), Screen::Results);
+
+        assert!(state.restart_practice());
+        assert_eq!(state.screen(), Screen::Practice);
+        let s = state.practice().unwrap();
+        assert_eq!(s.exam_id(), 7);
+        assert_eq!(s.current_index(), 0);
+        assert!(!s.has_answers());
+        assert_eq!(s.score().overall.answered, 0);
+    }
+
+    #[test]
+    fn library_entry_during_practice_does_nothing() {
+        let mut state = AppState::default();
+        state.start_practice(session());
+        state.practice_mut().unwrap().toggle('b');
+        state.request_navigate(NavItem::Library);
+        assert_eq!(state.screen(), Screen::Practice);
+        assert_eq!(state.pending_leave(), None);
+        assert!(state.practice().unwrap().has_answers());
+    }
+
+    #[test]
+    fn other_entry_without_answers_leaves_at_once() {
+        let mut state = AppState::default();
+        state.start_practice(session());
+        state.request_navigate(NavItem::Settings);
+        assert_eq!(state.screen(), Screen::Settings);
+        assert!(state.practice().is_none());
+    }
+
+    #[test]
+    fn other_entry_with_answers_asks_first() {
+        let mut state = AppState::default();
+        state.start_practice(session());
+        state.practice_mut().unwrap().toggle('b');
+
+        state.request_navigate(NavItem::About);
+        assert_eq!(state.screen(), Screen::Practice);
+        assert_eq!(
+            state.pending_leave(),
+            Some(PendingLeave::Navigate(NavItem::About))
+        );
+        state.cancel_leave();
+        assert_eq!(state.pending_leave(), None);
+        assert_eq!(state.screen(), Screen::Practice);
+        assert!(state.practice().is_some());
+
+        state.request_navigate(NavItem::About);
+        state.confirm_leave();
+        assert_eq!(state.screen(), Screen::About);
+        assert_eq!(state.pending_leave(), None);
+        assert!(state.practice().is_none());
+    }
+
+    #[test]
+    fn end_now_asks_first() {
+        let mut state = AppState::default();
+        state.request_end_practice();
+        assert_eq!(state.pending_leave(), None, "not practising");
+
+        state.start_practice(session());
+        state.request_end_practice();
+        assert_eq!(state.pending_leave(), Some(PendingLeave::EndPractice));
+        assert_eq!(state.screen(), Screen::Practice);
+        state.cancel_leave();
+        assert_eq!(state.screen(), Screen::Practice);
+
+        state.request_end_practice();
+        state.confirm_leave();
+        assert_eq!(state.screen(), Screen::Results);
+        assert!(state.practice().is_some());
+        assert_eq!(state.pending_leave(), None);
+
+        // Nothing pending: confirming does nothing.
+        state.confirm_leave();
+        assert_eq!(state.screen(), Screen::Results);
+    }
+
+    #[test]
+    fn nav_outside_practice_opens_at_once() {
+        let mut state = AppState::default();
+        state.start_practice(session());
+        state.finish_practice();
+        state.request_navigate(NavItem::Library);
+        assert_eq!(state.screen(), Screen::Library);
+        assert!(state.practice().is_none());
+    }
+
+    #[test]
+    fn changing_screen_drops_pending_leave() {
+        let mut state = AppState::default();
+        state.start_practice(session());
+        state.request_end_practice();
+        state.finish_practice();
+        assert_eq!(state.pending_leave(), None);
     }
 
     #[test]

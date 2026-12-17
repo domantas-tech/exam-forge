@@ -1,12 +1,20 @@
 //! Exam Forge desktop app.
 //!
-//! The app is split into two layers:
+//! The app is split into layers:
 //!
-//! - [`state`] holds the navigation state and the home-screen actions. It has
-//!   no GUI dependencies, so it can be unit-tested directly.
+//! - [`library`] stores exams in a local SQLite database, with the built-in
+//!   ISTQB CTFL excerpt always listed first.
+//! - [`practice`] runs a practice session: one question at a time, instant
+//!   feedback and a score at the end.
+//! - [`state`] holds the navigation state: the side-menu entry, the screen
+//!   shown and the running practice session.
 //! - [`ui`] draws that state with egui/eframe.
 //!
-//! The app works fully offline: it never makes network calls.
+//! Everything except [`ui`] has no GUI dependencies, so it can be
+//! unit-tested directly. The app works fully offline: it never makes
+//! network calls.
 
+pub mod library;
+pub mod practice;
 pub mod state;
 pub mod ui;

@@ -20,6 +20,12 @@ eframe = { version = "0.38.1", default-features = false, features = [
     "accesskit",
     "clipboard",
 ] }
+eff = { path = "../eff" }
+rusqlite = { version = "0.44", features = ["bundled"] }
+directories = "6"
+
+[dev-dependencies]
+tempfile = "3"
 
 [lints]
 workspace = true
