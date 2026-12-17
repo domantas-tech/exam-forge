@@ -406,65 +406,70 @@ impl ExamForgeApp {
 
         let good = good_color(ui);
         let bad = ui.visuals().error_fg_color;
-        for option in &question.options {
-            let selected = session.selection().contains(&option.letter);
-            let is_answer = question.answer.contains(&option.letter);
-            let color = match (checked, is_answer, selected) {
-                (true, true, _) => Some(good),
-                (true, false, true) => Some(bad),
-                _ => None,
-            };
-            let prefix = format!("{}) ", option.letter);
-            let job = content::spans_job(ui, Some(&prefix), &option.text, color);
-            let row = ui.horizontal(|ui| {
-                let indicator = if multi {
-                    let mut value = selected;
-                    ui.add_enabled(!checked, egui::Checkbox::without_text(&mut value))
-                } else {
-                    ui.add_enabled(!checked, egui::RadioButton::new(selected, ""))
+        // While a leave/end confirmation is open, the question cannot be
+        // changed: answer it with Yes or Cancel first.
+        let leaving = self.state.pending_leave().is_some();
+        ui.add_enabled_ui(!leaving, |ui| {
+            for option in &question.options {
+                let selected = session.selection().contains(&option.letter);
+                let is_answer = question.answer.contains(&option.letter);
+                let color = match (checked, is_answer, selected) {
+                    (true, true, _) => Some(good),
+                    (true, false, true) => Some(bad),
+                    _ => None,
                 };
-                let label = ui.add(egui::Label::new(job).wrap().sense(if checked {
-                    egui::Sense::hover()
-                } else {
-                    egui::Sense::click()
-                }));
-                indicator.clicked() || label.clicked()
-            });
-            if row.inner {
-                action = Some(PracticeAction::Toggle(option.letter));
+                let prefix = format!("{}) ", option.letter);
+                let job = content::spans_job(ui, Some(&prefix), &option.text, color);
+                let row = ui.horizontal(|ui| {
+                    let indicator = if multi {
+                        let mut value = selected;
+                        ui.add_enabled(!checked, egui::Checkbox::without_text(&mut value))
+                    } else {
+                        ui.add_enabled(!checked, egui::RadioButton::new(selected, ""))
+                    };
+                    let label = ui.add(egui::Label::new(job).wrap().sense(if checked {
+                        egui::Sense::hover()
+                    } else {
+                        egui::Sense::click()
+                    }));
+                    indicator.clicked() || label.clicked()
+                });
+                if row.inner {
+                    action = Some(PracticeAction::Toggle(option.letter));
+                }
             }
-        }
 
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(index > 0, egui::Button::new("‹ Previous"))
-                .clicked()
-            {
-                action = Some(PracticeAction::Previous);
-            }
-            if ui
-                .add_enabled(session.can_check(), egui::Button::new("Check"))
-                .clicked()
-            {
-                action = Some(PracticeAction::Check);
-            }
-            if session.is_last() {
-                if ui.button("Finish").clicked() {
-                    action = Some(PracticeAction::Finish);
-                }
-            } else {
-                if ui.button("Next ›").clicked() {
-                    action = Some(PracticeAction::Next);
-                }
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
                 if ui
-                    .button("End now")
-                    .on_hover_text("Stop here and see your score.")
+                    .add_enabled(index > 0, egui::Button::new("‹ Previous"))
                     .clicked()
                 {
-                    action = Some(PracticeAction::EndNow);
+                    action = Some(PracticeAction::Previous);
                 }
-            }
+                if ui
+                    .add_enabled(session.can_check(), egui::Button::new("Check"))
+                    .clicked()
+                {
+                    action = Some(PracticeAction::Check);
+                }
+                if session.is_last() {
+                    if ui.button("Finish").clicked() {
+                        action = Some(PracticeAction::Finish);
+                    }
+                } else {
+                    if ui.button("Next ›").clicked() {
+                        action = Some(PracticeAction::Next);
+                    }
+                    if ui
+                        .button("End now")
+                        .on_hover_text("Stop here and see your score.")
+                        .clicked()
+                    {
+                        action = Some(PracticeAction::EndNow);
+                    }
+                }
+            });
         });
 
         if checked {
@@ -496,24 +501,24 @@ impl ExamForgeApp {
             PracticeAction::EndNow => self.update_state(AppState::request_end_practice),
             PracticeAction::ConfirmLeave => self.update_state(AppState::confirm_leave),
             PracticeAction::CancelLeave => self.update_state(AppState::cancel_leave),
-            PracticeAction::Toggle(_)
-            | PracticeAction::Check
-            | PracticeAction::Previous
-            | PracticeAction::Next => {
+            PracticeAction::Toggle(letter) => {
                 if let Some(session) = self.state.practice_mut() {
-                    match action {
-                        PracticeAction::Toggle(letter) => session.toggle(letter),
-                        PracticeAction::Check => {
-                            session.check();
-                        }
-                        PracticeAction::Previous => {
-                            session.go_previous();
-                        }
-                        PracticeAction::Next => {
-                            session.go_next();
-                        }
-                        _ => {}
-                    }
+                    session.toggle(letter);
+                }
+            }
+            PracticeAction::Check => {
+                if let Some(session) = self.state.practice_mut() {
+                    session.check();
+                }
+            }
+            PracticeAction::Previous => {
+                if let Some(session) = self.state.practice_mut() {
+                    session.go_previous();
+                }
+            }
+            PracticeAction::Next => {
+                if let Some(session) = self.state.practice_mut() {
+                    session.go_next();
                 }
             }
         }

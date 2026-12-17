@@ -221,7 +221,12 @@ impl RawSummary {
             .transpose()?;
         let pass_percent = self
             .pass_percent
-            .map(|v| u8::try_from(v).map_err(|_| corrupt("pass mark", v)))
+            .map(|v| {
+                u8::try_from(v)
+                    .ok()
+                    .filter(|p| (1..=100).contains(p))
+                    .ok_or_else(|| corrupt("pass mark", v))
+            })
             .transpose()?;
         Ok(ExamSummary {
             id,
@@ -322,7 +327,7 @@ impl Library {
         for row in rows {
             let (id, builtin, raw) = row?;
             let summary = raw
-                .map_err(|err| format!("its details could not be read ({err})"))
+                .map_err(|_| "some of its stored details are unreadable".to_string())
                 .and_then(|raw| {
                     raw.into_summary().map_err(|err| match err {
                         LibraryError::Corrupt { message, .. } => message,
@@ -484,7 +489,7 @@ impl Library {
         let placeholders: Vec<String> = (1..=BUILTINS.len()).map(|i| format!("?{i}")).collect();
         tx.execute(
             &format!(
-                "DELETE FROM exams WHERE builtin = 1 \
+                "DELETE FROM exams WHERE {BUILTIN_FLAG_SQL} \
                  AND (builtin_key IS NULL OR builtin_key NOT IN ({}))",
                 placeholders.join(", ")
             ),
@@ -747,6 +752,12 @@ mod tests {
         assert_eq!(damaged, vec![bad_type, bad_range]);
         assert!(list.damaged.iter().all(|d| !d.builtin));
         assert!(list.damaged.iter().all(|d| !d.message.is_empty()));
+        // A wrong column type gets a plain sentence, not the database error.
+        assert_eq!(
+            list.damaged[0].message,
+            "some of its stored details are unreadable"
+        );
+        assert!(list.damaged[1].message.contains("pass mark"));
 
         lib.delete(bad_type).unwrap();
         lib.delete(bad_range).unwrap();
@@ -769,6 +780,51 @@ mod tests {
         assert_eq!(list.damaged.len(), 1);
         assert!(list.damaged[0].builtin);
         assert!(matches!(lib.delete(id), Err(LibraryError::BuiltinReadOnly)));
+
+        // The next start repairs it: a built-in row without a shipped key
+        // is pruned, whatever its flag holds.
+        lib.seed_builtins().unwrap();
+        let list = lib.list().unwrap();
+        assert!(list.damaged.is_empty(), "{:?}", list.damaged);
+        assert_eq!(list.exams.len(), 1);
+        assert!(list.exams[0].builtin);
+        assert!(matches!(lib.get(id), Err(LibraryError::NotFound(_))));
+    }
+
+    #[test]
+    fn out_of_range_pass_mark_is_damaged() {
+        let mut lib = memory();
+        for value in [0, 101, 255] {
+            let id = lib.insert(VALID_MINIMAL).unwrap();
+            lib.conn
+                .execute(
+                    "UPDATE exams SET pass_percent = ?1 WHERE id = ?2",
+                    params![value, id],
+                )
+                .unwrap();
+            let err = lib.get(id).unwrap_err();
+            assert!(
+                matches!(&err, LibraryError::Corrupt { id: Some(x), message }
+                    if *x == id && message.contains("pass mark")),
+                "{err:?}"
+            );
+        }
+        let list = lib.list().unwrap();
+        assert_eq!(list.damaged.len(), 3);
+        assert!(list.damaged.iter().all(|d| d.message.contains("pass mark")));
+
+        // The edges of the range are fine.
+        for value in [1, 100] {
+            let id = lib.insert(VALID_MINIMAL).unwrap();
+            lib.conn
+                .execute(
+                    "UPDATE exams SET pass_percent = ?1 WHERE id = ?2",
+                    params![value, id],
+                )
+                .unwrap();
+            let stored = lib.get(id).unwrap();
+            assert_eq!(stored.summary.pass_percent, Some(value));
+        }
     }
 
     #[test]

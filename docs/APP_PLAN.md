@@ -67,9 +67,9 @@ Instant-feedback practice over all questions of an exam, in file order.
   pick red, and shows the explanation with its per-option notes.
 - Previous / Next, then a score screen: points, percent, pass/fail when the
   exam has a pass mark (judged on the first section only, TEMPLATE_SPEC
-  §3.3; other sections are scored separately), and how each question went. Scoring follows
-  TEMPLATE_SPEC §3.7 (exact set only, no partial credit; unchecked
-  questions earn nothing). "Retry" starts again.
+  §3.3; other sections are scored separately), and how each question
+  went. Scoring follows TEMPLATE_SPEC §3.7 (exact set only, no partial
+  credit; unchecked questions earn nothing). "Retry" starts again.
 
 ## Proposed (to confirm)
 
