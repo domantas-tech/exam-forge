@@ -3,7 +3,9 @@
 //!
 //! Scoring follows TEMPLATE_SPEC §3.7: a question earns its points only if
 //! the user picked exactly the correct options. There is no partial credit,
-//! and a question that was never checked earns nothing.
+//! and a question that was never checked earns nothing. The pass mark
+//! applies to the first section only (TEMPLATE_SPEC §3.3); other sections
+//! are scored separately.
 //!
 //! This module has no GUI dependencies and is unit-tested directly.
 
@@ -22,12 +24,12 @@ pub enum QuestionResult {
     Unanswered,
 }
 
-/// The score of a session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Score {
+/// Points and counts for a group of questions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Tally {
     /// Points from correctly answered questions.
     pub earned_points: u64,
-    /// Points of all questions.
+    /// Points of all questions in the group.
     pub total_points: u64,
     /// Number of correctly answered questions.
     pub correct: usize,
@@ -35,11 +37,83 @@ pub struct Score {
     pub answered: usize,
     /// Number of questions.
     pub total: usize,
-    /// `earned_points / total_points` in percent, rounded to the nearest
-    /// whole number.
-    pub percent: u64,
-    /// `None` when the exam has no pass mark.
+}
+
+impl Tally {
+    fn add(&mut self, points: u32, result: QuestionResult) {
+        let points = u64::from(points);
+        self.total_points = self.total_points.saturating_add(points);
+        self.total += 1;
+        match result {
+            QuestionResult::Correct => {
+                self.earned_points = self.earned_points.saturating_add(points);
+                self.correct += 1;
+                self.answered += 1;
+            }
+            QuestionResult::Incorrect => self.answered += 1,
+            QuestionResult::Unanswered => {}
+        }
+    }
+
+    /// `earned_points / total_points` in percent, rounded down so the shown
+    /// number never contradicts the pass/fail verdict. 0 when there are no
+    /// points.
+    pub fn percent(&self) -> u64 {
+        self.earned_points
+            .saturating_mul(100)
+            .checked_div(self.total_points)
+            .unwrap_or(0)
+    }
+}
+
+/// The score of one section.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SectionScore {
+    /// Section title as shown in the app.
+    pub title: String,
+    pub tally: Tally,
+}
+
+/// The score of a session.
+///
+/// Per TEMPLATE_SPEC §3.3 the pass mark applies to the first section only,
+/// which is the "real" exam; other sections are extra practice and are
+/// scored separately.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Score {
+    /// The first section of the exam.
+    pub main: SectionScore,
+    /// The other sections that have questions, in file order.
+    pub additional: Vec<SectionScore>,
+    /// Every question of the exam.
+    pub overall: Tally,
+    /// Whether the first section reached the pass mark. `None` when the
+    /// exam has no pass mark or its first section has no points.
     pub passed: Option<bool>,
+}
+
+/// How many options to pick, as TEMPLATE_SPEC §3.7 words it:
+/// "Select ONE option", "Select TWO options", and so on.
+pub fn select_hint(n: usize) -> String {
+    const WORDS: [&str; 9] = [
+        "ONE", "TWO", "THREE", "FOUR", "FIVE", "SIX", "SEVEN", "EIGHT", "NINE",
+    ];
+    let count = n
+        .checked_sub(1)
+        .and_then(|i| WORDS.get(i))
+        .map_or_else(|| n.to_string(), |w| (*w).to_string());
+    let noun = if n == 1 { "option" } else { "options" };
+    format!("Select {count} {noun}")
+}
+
+/// The title the app shows for a section: its `title`, or "Main" for the
+/// implicit section, or its ID.
+pub fn section_title(section: &eff::Section) -> String {
+    match &section.title {
+        Some(title) => title.clone(),
+        None if section.implicit => "Main".to_string(),
+        None => section.id.clone(),
+    }
 }
 
 /// One run through an exam's questions.
@@ -48,8 +122,13 @@ pub struct PracticeSession {
     exam_id: ExamId,
     title: String,
     pass_percent: Option<u8>,
+    /// Titles of the exam's sections, in file order. The first one is the
+    /// main exam.
+    sections: Vec<String>,
     /// Never empty.
     questions: Vec<eff::Question>,
+    /// Index into `sections` of each question.
+    question_sections: Vec<usize>,
     /// Always a valid index into `questions`.
     current: usize,
     selected: Vec<BTreeSet<char>>,
@@ -60,7 +139,14 @@ impl PracticeSession {
     /// Starts a session over every question of `exam`, in file order.
     /// Returns `None` if the exam has no questions.
     pub fn new(exam_id: ExamId, exam: &eff::Exam) -> Option<Self> {
-        let questions: Vec<eff::Question> = exam.questions().cloned().collect();
+        let mut questions = Vec::new();
+        let mut question_sections = Vec::new();
+        for (index, section) in exam.sections.iter().enumerate() {
+            for question in &section.questions {
+                questions.push(question.clone());
+                question_sections.push(index);
+            }
+        }
         if questions.is_empty() {
             return None;
         }
@@ -69,7 +155,9 @@ impl PracticeSession {
             exam_id,
             title: exam.title.clone(),
             pass_percent: exam.pass_percent,
+            sections: exam.sections.iter().map(section_title).collect(),
             questions,
+            question_sections,
             current: 0,
             selected: vec![BTreeSet::new(); len],
             checked: vec![false; len],
@@ -103,6 +191,22 @@ impl PracticeSession {
     /// Always `false`: a session has at least one question.
     pub fn is_empty(&self) -> bool {
         self.questions.is_empty()
+    }
+
+    /// Number of sections of the exam, including ones without questions.
+    pub fn section_count(&self) -> usize {
+        self.sections.len()
+    }
+
+    /// Title of the section the question at `index` belongs to.
+    pub fn section_title_of(&self, index: usize) -> Option<&str> {
+        let section = *self.question_sections.get(index)?;
+        self.sections.get(section).map(String::as_str)
+    }
+
+    /// Whether any option was picked or any question checked.
+    pub fn has_answers(&self) -> bool {
+        self.checked.iter().any(|c| *c) || self.selected.iter().any(|s| !s.is_empty())
     }
 
     /// 0-based index of the current question.
@@ -225,39 +329,43 @@ impl PracticeSession {
 
     /// The score so far. Unchecked questions earn nothing.
     pub fn score(&self) -> Score {
-        let mut earned_points: u64 = 0;
-        let mut total_points: u64 = 0;
-        let mut correct = 0;
-        let mut answered = 0;
+        let mut sections = vec![Tally::default(); self.sections.len()];
+        let mut overall = Tally::default();
         for (index, question) in self.questions.iter().enumerate() {
-            let points = u64::from(question.points);
-            total_points = total_points.saturating_add(points);
-            match self.result(index) {
-                Some(QuestionResult::Correct) => {
-                    earned_points = earned_points.saturating_add(points);
-                    correct += 1;
-                    answered += 1;
-                }
-                Some(QuestionResult::Incorrect) => answered += 1,
-                Some(QuestionResult::Unanswered) | None => {}
+            let result = self.result(index).unwrap_or(QuestionResult::Unanswered);
+            overall.add(question.points, result);
+            if let Some(tally) = self
+                .question_sections
+                .get(index)
+                .and_then(|&s| sections.get_mut(s))
+            {
+                tally.add(question.points, result);
             }
         }
-        // Rounded to the nearest whole percent; 0 when there are no points.
-        let percent = earned_points
-            .saturating_mul(100)
-            .saturating_add(total_points / 2)
-            .checked_div(total_points)
-            .unwrap_or(0);
-        let passed = self.pass_percent.map(|pass| {
-            earned_points.saturating_mul(100) >= u64::from(pass).saturating_mul(total_points)
+        let mut scores = self
+            .sections
+            .iter()
+            .zip(sections)
+            .map(|(title, tally)| SectionScore {
+                title: title.clone(),
+                tally,
+            });
+        let main = scores.next().unwrap_or(SectionScore {
+            title: "Main".to_string(),
+            tally: Tally::default(),
         });
+        let additional = scores.filter(|s| s.tally.total > 0).collect();
+        let passed = self
+            .pass_percent
+            .filter(|_| main.tally.total_points > 0)
+            .map(|pass| {
+                main.tally.earned_points.saturating_mul(100)
+                    >= u64::from(pass).saturating_mul(main.tally.total_points)
+            });
         Score {
-            earned_points,
-            total_points,
-            correct,
-            answered,
-            total: self.questions.len(),
-            percent,
+            main,
+            additional,
+            overall,
             passed,
         }
     }
@@ -418,6 +526,22 @@ mod tests {
         assert_eq!(s.current_index(), 4);
     }
 
+    fn tally(
+        earned: u64,
+        total_points: u64,
+        correct: usize,
+        answered: usize,
+        total: usize,
+    ) -> Tally {
+        Tally {
+            earned_points: earned,
+            total_points,
+            correct,
+            answered,
+            total,
+        }
+    }
+
     #[test]
     fn all_correct_scores_100_and_passes() {
         let mut s = ctfl();
@@ -429,16 +553,108 @@ mod tests {
         assert_eq!(
             score,
             Score {
-                earned_points: 6,
-                total_points: 6,
-                correct: 6,
-                answered: 6,
-                total: 6,
-                percent: 100,
+                main: SectionScore {
+                    title: "Sample exam".to_string(),
+                    tally: tally(5, 5, 5, 5, 5),
+                },
+                additional: vec![SectionScore {
+                    title: "Additional questions".to_string(),
+                    tally: tally(1, 1, 1, 1, 1),
+                }],
+                overall: tally(6, 6, 6, 6, 6),
                 passed: Some(true),
             }
         );
+        assert_eq!(score.main.tally.percent(), 100);
+        assert_eq!(score.overall.percent(), 100);
         assert!(s.results().iter().all(|r| *r == QuestionResult::Correct));
+    }
+
+    /// Answers the six CTFL questions (5, 6, 14, 23, 29, A1) right or wrong.
+    fn ctfl_with(right: [bool; 6]) -> Score {
+        const RIGHT: [&str; 6] = ["b", "ae", "b", "d", "a", "a"];
+        const WRONG: [&str; 6] = ["a", "ab", "a", "a", "b", "b"];
+        let mut s = ctfl();
+        for (i, ok) in right.iter().enumerate() {
+            answer(&mut s, if *ok { RIGHT[i] } else { WRONG[i] });
+            s.go_next();
+        }
+        s.score()
+    }
+
+    #[test]
+    fn pass_mark_applies_to_main_section_only() {
+        // 3 of 5 main questions right plus A1 right: 4 of 6 overall (66 %)
+        // would pass, but the main exam is only 60 % < 65 %.
+        let score = ctfl_with([true, true, true, false, false, true]);
+        assert_eq!(score.main.tally, tally(3, 5, 3, 5, 5));
+        assert_eq!(score.main.tally.percent(), 60);
+        assert_eq!(score.additional[0].tally, tally(1, 1, 1, 1, 1));
+        assert_eq!(score.overall, tally(4, 6, 4, 6, 6));
+        assert_eq!(score.overall.percent(), 66);
+        assert_eq!(score.passed, Some(false));
+
+        // 4 of 5 main right plus A1 wrong: 80 % >= 65 % passes, although
+        // the overall score is 66 %.
+        let score = ctfl_with([true, true, true, true, false, false]);
+        assert_eq!(score.main.tally, tally(4, 5, 4, 5, 5));
+        assert_eq!(score.main.tally.percent(), 80);
+        assert_eq!(score.additional[0].tally, tally(0, 1, 0, 1, 1));
+        assert_eq!(score.passed, Some(true));
+    }
+
+    #[test]
+    fn section_titles_per_question() {
+        let s = ctfl();
+        assert_eq!(s.section_count(), 2);
+        assert_eq!(s.section_title_of(0), Some("Sample exam"));
+        assert_eq!(s.section_title_of(4), Some("Sample exam"));
+        assert_eq!(s.section_title_of(5), Some("Additional questions"));
+        assert_eq!(s.section_title_of(6), None);
+
+        let w = weighted();
+        assert_eq!(w.section_count(), 1);
+        assert_eq!(w.section_title_of(0), Some("Main"));
+        assert!(w.score().additional.is_empty());
+    }
+
+    #[test]
+    fn empty_first_section_has_no_verdict() {
+        let text = "@exam-forge 1\ntitle: Empty main\npass_percent: 50\nquestion_count: 1\n\
+            @section first\ntitle: First\n\
+            @section second\ntitle: Second\n\
+            @question 1\n@stem\nOne?\n@options\na) A\nb) B\n@answer a\n@end-exam\n";
+        let outcome = eff::parse_eff(text);
+        let parsed = outcome.exam.unwrap();
+        let mut s = PracticeSession::new(4, &parsed).unwrap();
+        answer(&mut s, "a");
+        let score = s.score();
+        assert_eq!(score.main.title, "First");
+        assert_eq!(score.main.tally, Tally::default());
+        assert_eq!(score.additional.len(), 1);
+        assert_eq!(score.passed, None);
+    }
+
+    #[test]
+    fn select_hint_uses_words() {
+        assert_eq!(select_hint(1), "Select ONE option");
+        assert_eq!(select_hint(2), "Select TWO options");
+        assert_eq!(select_hint(3), "Select THREE options");
+        assert_eq!(select_hint(9), "Select NINE options");
+        assert_eq!(select_hint(10), "Select 10 options");
+        assert_eq!(select_hint(0), "Select 0 options");
+    }
+
+    #[test]
+    fn has_answers_tracks_picks_and_checks() {
+        let mut s = ctfl();
+        assert!(!s.has_answers());
+        s.toggle('b');
+        assert!(s.has_answers());
+        s.restart();
+        assert!(!s.has_answers());
+        answer(&mut s, "b");
+        assert!(s.has_answers());
     }
 
     #[test]
@@ -449,8 +665,8 @@ mod tests {
         s.toggle('b');
         assert_eq!(s.check(), Some(false));
         assert!(!s.is_correct(1));
-        assert_eq!(s.score().earned_points, 0);
-        assert_eq!(s.score().answered, 1);
+        assert_eq!(s.score().overall.earned_points, 0);
+        assert_eq!(s.score().overall.answered, 1);
     }
 
     #[test]
@@ -460,9 +676,9 @@ mod tests {
         assert_eq!(s.result(0), Some(QuestionResult::Unanswered));
         assert!(!s.is_correct(0));
         let score = s.score();
-        assert_eq!(score.earned_points, 0);
-        assert_eq!(score.answered, 0);
-        assert_eq!(score.percent, 0);
+        assert_eq!(score.overall.earned_points, 0);
+        assert_eq!(score.overall.answered, 0);
+        assert_eq!(score.overall.percent(), 0);
         assert_eq!(score.passed, Some(false));
         assert_eq!(s.result(99), None);
     }
@@ -477,11 +693,9 @@ mod tests {
         s.go_next();
         answer(&mut s, "b"); // wrong
         let score = s.score();
-        assert_eq!(score.earned_points, 2);
-        assert_eq!(score.total_points, 4);
-        assert_eq!(score.correct, 1);
-        assert_eq!(score.answered, 3);
-        assert_eq!(score.percent, 50);
+        assert_eq!(score.main.tally, tally(2, 4, 1, 3, 3));
+        assert_eq!(score.overall, score.main.tally);
+        assert_eq!(score.main.tally.percent(), 50);
     }
 
     #[test]
@@ -495,19 +709,21 @@ mod tests {
         let mut s = weighted();
         s.go_next();
         answer(&mut s, "b");
-        assert_eq!(s.score().percent, 25);
+        assert_eq!(s.score().main.tally.percent(), 25);
         assert_eq!(s.score().passed, Some(false));
     }
 
     #[test]
-    fn percent_is_rounded() {
-        // 2 of 3 points = 66.67 % -> 67.
+    fn percent_is_rounded_down() {
+        // 2 of 3 points = 66.67 % -> 66, so it never reads as passing a
+        // 67 % pass mark that was missed.
         let text = WEIGHTED.replace("points: 2\n", "");
         let mut s = PracticeSession::new(3, &exam(&text)).unwrap();
         answer(&mut s, "a");
         s.go_next();
         answer(&mut s, "b");
-        assert_eq!(s.score().percent, 67);
+        assert_eq!(s.score().main.tally.percent(), 66);
+        assert_eq!(s.score().overall.percent(), 66);
     }
 
     #[test]
@@ -528,6 +744,6 @@ mod tests {
         assert_eq!(s.current_index(), 0);
         assert!(s.selection().is_empty());
         assert!(!s.is_checked());
-        assert_eq!(s.score().answered, 0);
+        assert_eq!(s.score().overall.answered, 0);
     }
 }

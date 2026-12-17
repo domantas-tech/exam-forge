@@ -61,11 +61,13 @@ The app keeps the user's exams in a local library and opens on it.
 Instant-feedback practice over all questions of an exam, in file order.
 
 - One question at a time with progress ("Question 3 / 6"), the stem and its
-  options; the hint "Select N options" tells how many to pick.
+  options; the hint "Select ONE option", "Select TWO options", and so on
+  (TEMPLATE_SPEC §3.7) tells how many to pick.
 - "Check" locks the answer, marks the correct options green and a wrong
   pick red, and shows the explanation with its per-option notes.
 - Previous / Next, then a score screen: points, percent, pass/fail when the
-  exam has a pass mark, and how each question went. Scoring follows
+  exam has a pass mark (judged on the first section only, TEMPLATE_SPEC
+  §3.3; other sections are scored separately), and how each question went. Scoring follows
   TEMPLATE_SPEC §3.7 (exact set only, no partial credit; unchecked
   questions earn nothing). "Retry" starts again.
 

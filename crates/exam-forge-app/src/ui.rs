@@ -8,20 +8,15 @@ mod content;
 
 use eframe::egui::{self, Color32, RichText};
 
-use crate::library::{ExamId, ExamSummary, Library, StoredExam};
-use crate::practice::{PracticeSession, QuestionResult};
-use crate::state::{APP_NAME, APP_TAGLINE, APP_VERSION, AppState, NavItem, Screen};
+use crate::library::{DamagedExam, ExamId, ExamSummary, Library, StoredExam};
+use crate::practice::{self, PracticeSession, QuestionResult, Tally};
+use crate::state::{APP_NAME, APP_TAGLINE, APP_VERSION, AppState, NavItem, PendingLeave, Screen};
 
 /// Width of the side menu, including margins.
 const NAV_WIDTH: f32 = 200.0;
 
 /// Widest the main content gets, so long lines stay readable.
 const CONTENT_MAX_WIDTH: f32 = 760.0;
-
-/// Non-ASCII characters the UI itself writes. egui's default fonts have
-/// no emoji or arrows, so the UI sticks to these (checked by a test).
-#[cfg(test)]
-const UI_SYMBOLS: &[&str] = &["•", "·", "—", "‹", "›", "®", "©"];
 
 /// Something the user clicked on the practice screen.
 enum PracticeAction {
@@ -30,6 +25,9 @@ enum PracticeAction {
     Previous,
     Next,
     Finish,
+    EndNow,
+    ConfirmLeave,
+    CancelLeave,
 }
 
 /// The eframe application.
@@ -40,6 +38,8 @@ pub struct ExamForgeApp {
     library: Result<Library, String>,
     /// Exams shown on the library screen.
     exams: Vec<ExamSummary>,
+    /// Library rows that could not be read.
+    damaged: Vec<DamagedExam>,
     /// The exam shown on the detail screen and used for practice.
     opened: Option<StoredExam>,
     /// An exam waiting for the user to confirm deletion.
@@ -62,6 +62,7 @@ impl ExamForgeApp {
             state: AppState::default(),
             library,
             exams: Vec::new(),
+            damaged: Vec::new(),
             opened: None,
             pending_delete: None,
             status: None,
@@ -78,12 +79,27 @@ impl ExamForgeApp {
     fn refresh(&mut self) {
         if let Ok(library) = &self.library {
             match library.list() {
-                Ok(exams) => self.exams = exams,
+                Ok(list) => {
+                    self.exams = list.exams;
+                    self.damaged = list.damaged;
+                }
                 Err(err) => {
                     self.exams.clear();
+                    self.damaged.clear();
                     self.status = Some(err.to_string());
                 }
             }
+        }
+    }
+
+    /// Applies a navigation change. When the screen changes, the status
+    /// line and any pending delete belong to the old screen and are cleared.
+    fn update_state(&mut self, change: impl FnOnce(&mut AppState)) {
+        let before = self.state.screen();
+        change(&mut self.state);
+        if self.state.screen() != before {
+            self.status = None;
+            self.pending_delete = None;
         }
     }
 
@@ -102,9 +118,7 @@ impl ExamForgeApp {
                 )
                 .on_hover_text(item.description());
             if response.clicked() {
-                self.pending_delete = None;
-                self.status = None;
-                self.state.navigate(item);
+                self.update_state(|state| state.request_navigate(item));
             }
         }
 
@@ -129,7 +143,20 @@ impl ExamForgeApp {
             ui.add_space(8.0);
         }
 
-        if self.exams.is_empty() {
+        if !self.damaged.is_empty() {
+            let n = self.damaged.len();
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                format!(
+                    "{n} {} in the library could not be read. Delete {} to tidy up the list.",
+                    plural(n, "exam"),
+                    if n == 1 { "it" } else { "them" },
+                ),
+            );
+            ui.add_space(8.0);
+        }
+
+        if self.exams.is_empty() && self.damaged.is_empty() {
             ui.label("No exams yet. Use Import to add one.");
             return;
         }
@@ -138,6 +165,7 @@ impl ExamForgeApp {
         let mut delete = None;
         let mut confirm_delete = None;
         let mut cancel_delete = false;
+        let pending_delete = self.pending_delete;
         for exam in &self.exams {
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -165,17 +193,42 @@ impl ExamForgeApp {
                         open = Some(exam.id);
                     }
                     if !exam.builtin {
-                        if self.pending_delete == Some(exam.id) {
-                            ui.label("Delete this exam?");
-                            if ui.button("Yes, delete").clicked() {
-                                confirm_delete = Some(exam.id);
-                            }
-                            if ui.button("Cancel").clicked() {
-                                cancel_delete = true;
-                            }
-                        } else if ui.button("Delete").clicked() {
-                            delete = Some(exam.id);
-                        }
+                        delete_buttons(
+                            ui,
+                            exam.id,
+                            pending_delete,
+                            &mut delete,
+                            &mut confirm_delete,
+                            &mut cancel_delete,
+                        );
+                    }
+                });
+            });
+            ui.add_space(6.0);
+        }
+
+        for damaged in &self.damaged {
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new(format!("Damaged exam #{}", damaged.id))
+                        .strong()
+                        .size(16.0)
+                        .color(ui.visuals().warn_fg_color),
+                );
+                ui.add(egui::Label::new(format!("Cannot be opened: {}", damaged.message)).wrap());
+                ui.horizontal(|ui| {
+                    if damaged.builtin {
+                        ui.weak("Built-in exams are repaired the next time Exam Forge starts.");
+                    } else {
+                        delete_buttons(
+                            ui,
+                            damaged.id,
+                            pending_delete,
+                            &mut delete,
+                            &mut confirm_delete,
+                            &mut cancel_delete,
+                        );
                     }
                 });
             });
@@ -205,7 +258,7 @@ impl ExamForgeApp {
                 self.opened = Some(stored);
                 self.status = None;
                 self.pending_delete = None;
-                self.state.open_exam(id);
+                self.update_state(|state| state.open_exam(id));
             }
             Err(err) => self.status = Some(err.to_string()),
         }
@@ -230,7 +283,7 @@ impl ExamForgeApp {
 
     fn exam_detail_ui(&mut self, ui: &mut egui::Ui, id: ExamId) {
         if ui.button("‹ Library").clicked() {
-            self.state.back_to_library();
+            self.update_state(AppState::back_to_library);
             return;
         }
         ui.add_space(8.0);
@@ -260,11 +313,7 @@ impl ExamForgeApp {
         ui.add_space(12.0);
         ui.label(RichText::new("Sections").strong());
         for section in &exam.sections {
-            let name = section.title.as_deref().unwrap_or(if section.implicit {
-                "Main"
-            } else {
-                &section.id
-            });
+            let name = practice::section_title(section);
             let n = section.questions.len();
             ui.label(format!("• {name} — {n} {}", plural(n, "question")));
         }
@@ -278,7 +327,7 @@ impl ExamForgeApp {
             .clicked()
         {
             match PracticeSession::new(id, exam) {
-                Some(session) => self.state.start_practice(session),
+                Some(session) => self.update_state(|state| state.start_practice(session)),
                 None => self.status = Some("This exam has no questions.".to_string()),
             }
         }
@@ -291,12 +340,38 @@ impl ExamForgeApp {
         let Some(session) = self.state.practice() else {
             ui.label("No practice session is running.");
             if ui.button("‹ Library").clicked() {
-                self.state.back_to_library();
+                self.update_state(AppState::back_to_library);
             }
             return;
         };
 
         let mut action = None;
+        if let Some(pending) = self.state.pending_leave() {
+            let question = match pending {
+                PendingLeave::Navigate(item) => format!(
+                    "Leave this practice and open {}? Your answers will be lost.",
+                    item.label()
+                ),
+                PendingLeave::EndPractice => {
+                    "End the practice now and see your score? Unanswered questions earn no \
+                     points."
+                        .to_string()
+                }
+            };
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(egui::Label::new(RichText::new(question).strong()).wrap());
+                ui.horizontal(|ui| {
+                    if ui.button("Yes").clicked() {
+                        action = Some(PracticeAction::ConfirmLeave);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        action = Some(PracticeAction::CancelLeave);
+                    }
+                });
+            });
+            ui.add_space(8.0);
+        }
         let index = session.current_index();
         let total = session.len();
         let question = session.current_question();
@@ -326,8 +401,7 @@ impl ExamForgeApp {
 
         content::content(ui, &question.stem);
         ui.add_space(8.0);
-        let n = question.select_count();
-        ui.label(RichText::new(format!("Select {n} {}.", plural(n, "option"))).italics());
+        ui.label(RichText::new(practice::select_hint(question.select_count())).italics());
         ui.add_space(4.0);
 
         let good = good_color(ui);
@@ -359,16 +433,6 @@ impl ExamForgeApp {
             if row.inner {
                 action = Some(PracticeAction::Toggle(option.letter));
             }
-            if checked && let Some(explanation) = &question.explanation {
-                let notes = explanation.notes_for(option.letter);
-                if !notes.is_empty() {
-                    let text: Vec<String> = notes
-                        .iter()
-                        .map(|line| line.iter().map(|s| s.text.as_str()).collect())
-                        .collect();
-                    row.response.on_hover_text(text.join("\n"));
-                }
-            }
         }
 
         ui.add_space(12.0);
@@ -398,7 +462,7 @@ impl ExamForgeApp {
                     .on_hover_text("Stop here and see your score.")
                     .clicked()
                 {
-                    action = Some(PracticeAction::Finish);
+                    action = Some(PracticeAction::EndNow);
                 }
             }
         });
@@ -427,23 +491,30 @@ impl ExamForgeApp {
         let Some(action) = action else {
             return;
         };
-        if matches!(action, PracticeAction::Finish) {
-            self.state.finish_practice();
-            return;
-        }
-        if let Some(session) = self.state.practice_mut() {
-            match action {
-                PracticeAction::Toggle(letter) => session.toggle(letter),
-                PracticeAction::Check => {
-                    session.check();
+        match action {
+            PracticeAction::Finish => self.update_state(AppState::finish_practice),
+            PracticeAction::EndNow => self.update_state(AppState::request_end_practice),
+            PracticeAction::ConfirmLeave => self.update_state(AppState::confirm_leave),
+            PracticeAction::CancelLeave => self.update_state(AppState::cancel_leave),
+            PracticeAction::Toggle(_)
+            | PracticeAction::Check
+            | PracticeAction::Previous
+            | PracticeAction::Next => {
+                if let Some(session) = self.state.practice_mut() {
+                    match action {
+                        PracticeAction::Toggle(letter) => session.toggle(letter),
+                        PracticeAction::Check => {
+                            session.check();
+                        }
+                        PracticeAction::Previous => {
+                            session.go_previous();
+                        }
+                        PracticeAction::Next => {
+                            session.go_next();
+                        }
+                        _ => {}
+                    }
                 }
-                PracticeAction::Previous => {
-                    session.go_previous();
-                }
-                PracticeAction::Next => {
-                    session.go_next();
-                }
-                PracticeAction::Finish => {}
             }
         }
     }
@@ -452,7 +523,7 @@ impl ExamForgeApp {
         let Some(session) = self.state.practice() else {
             ui.label("There are no results to show.");
             if ui.button("‹ Library").clicked() {
-                self.state.back_to_library();
+                self.update_state(AppState::back_to_library);
             }
             return;
         };
@@ -463,34 +534,52 @@ impl ExamForgeApp {
         ui.heading("Results");
         ui.label(RichText::new(session.title()).weak());
         ui.add_space(8.0);
-        ui.label(
-            RichText::new(format!(
-                "{} / {} points ({}%)",
-                score.earned_points, score.total_points, score.percent
-            ))
-            .size(22.0)
-            .strong(),
-        );
-        ui.label(format!(
-            "{} of {} questions correct, {} answered.",
-            score.correct, score.total, score.answered
-        ));
+
+        // The pass mark applies to the first section only (TEMPLATE_SPEC
+        // §3.3), so the verdict sits next to that section's score.
+        let main = tally_line("Main exam", &score.main.tally);
+        let (main_text, color) = match score.passed {
+            Some(true) => (format!("{main} — Passed"), Some(good)),
+            Some(false) => (format!("{main} — Not passed"), Some(bad)),
+            None => (main, None),
+        };
+        let mut main_text = RichText::new(main_text).size(22.0).strong();
+        if let Some(color) = color {
+            main_text = main_text.color(color);
+        }
+        ui.add(egui::Label::new(main_text).wrap());
         match (score.passed, session.pass_percent()) {
-            (Some(true), Some(pass)) => {
-                ui.label(RichText::new(format!("Passed (pass mark {pass}%)")).color(good));
+            (Some(_), Some(pass)) => {
+                ui.weak(format!(
+                    "Pass mark {pass}%, applied to \"{}\" only.",
+                    score.main.title
+                ));
             }
-            (Some(false), Some(pass)) => {
-                ui.label(RichText::new(format!("Not passed (pass mark {pass}%)")).color(bad));
+            (None, Some(_)) => {
+                ui.weak("The pass mark cannot be applied: the main exam has no questions.");
             }
             _ => {
                 ui.weak("This exam has no pass mark.");
             }
         }
 
+        if !score.additional.is_empty() {
+            ui.add_space(8.0);
+            for section in &score.additional {
+                ui.label(tally_line(&section.title, &section.tally));
+            }
+            ui.label(RichText::new(tally_line("Overall", &score.overall)).strong());
+        }
+        ui.label(format!(
+            "{} of {} questions correct, {} answered.",
+            score.overall.correct, score.overall.total, score.overall.answered
+        ));
+
         ui.add_space(12.0);
+        let with_sections = session.section_count() > 1;
         egui::Grid::new("results")
             .striped(true)
-            .num_columns(2)
+            .num_columns(if with_sections { 3 } else { 2 })
             .show(ui, |ui| {
                 for (i, result) in session.results().into_iter().enumerate() {
                     let id = session.question(i).map_or("?", |q| q.id.as_str());
@@ -502,6 +591,9 @@ impl ExamForgeApp {
                         }
                     };
                     ui.label(format!("Question {id}"));
+                    if with_sections {
+                        ui.weak(session.section_title_of(i).unwrap_or_default());
+                    }
                     ui.label(RichText::new(text).color(color));
                     ui.end_row();
                 }
@@ -515,10 +607,11 @@ impl ExamForgeApp {
             retry = ui.button("Retry").clicked();
         });
         if back {
-            self.state.back_to_library();
-        } else if retry && let Some(mut session) = self.state.practice().cloned() {
-            session.restart();
-            self.state.start_practice(session);
+            self.update_state(AppState::back_to_library);
+        } else if retry {
+            self.update_state(|state| {
+                state.restart_practice();
+            });
         }
     }
 
@@ -614,6 +707,44 @@ fn storage_error_ui(ui: &mut egui::Ui, message: &str) {
     ui.label("Check that your user data folder exists and is writable, then restart Exam Forge.");
 }
 
+/// "Delete" for one exam, or the inline "Delete this exam?" confirmation
+/// when it is the pending one.
+fn delete_buttons(
+    ui: &mut egui::Ui,
+    id: ExamId,
+    pending: Option<ExamId>,
+    delete: &mut Option<ExamId>,
+    confirm: &mut Option<ExamId>,
+    cancel: &mut bool,
+) {
+    if pending == Some(id) {
+        ui.label("Delete this exam?");
+        if ui.button("Yes, delete").clicked() {
+            *confirm = Some(id);
+        }
+        if ui.button("Cancel").clicked() {
+            *cancel = true;
+        }
+    } else if ui.button("Delete").clicked() {
+        *delete = Some(id);
+    }
+}
+
+/// "Main exam: 4 / 5 points (80%)".
+fn tally_line(label: &str, tally: &Tally) -> String {
+    format!(
+        "{label}: {} / {} {} ({}%)",
+        tally.earned_points,
+        tally.total_points,
+        if tally.total_points == 1 {
+            "point"
+        } else {
+            "points"
+        },
+        tally.percent()
+    )
+}
+
 /// "6 questions · 60 min · pass 65%", leaving out unknown parts.
 fn stats_line(questions: u32, minutes: Option<u32>, pass: Option<u8>) -> String {
     let n = usize::try_from(questions).unwrap_or(usize::MAX);
@@ -673,20 +804,112 @@ mod tests {
         assert!(app.exams[0].builtin);
     }
 
-    /// Every non-ASCII character the UI writes must exist in egui's default
-    /// fonts, or it would show as a box. The app enables no emoji or system
-    /// fonts.
+    #[test]
+    fn tally_line_shows_points_and_floored_percent() {
+        let tally = Tally {
+            earned_points: 2,
+            total_points: 3,
+            correct: 2,
+            answered: 3,
+            total: 3,
+        };
+        assert_eq!(
+            tally_line("Main exam", &tally),
+            "Main exam: 2 / 3 points (66%)"
+        );
+        let one = Tally {
+            total_points: 1,
+            total: 1,
+            ..Tally::default()
+        };
+        assert_eq!(tally_line("Extra", &one), "Extra: 0 / 1 point (0%)");
+    }
+
+    #[test]
+    fn status_is_cleared_when_the_screen_changes() {
+        let mut app = ExamForgeApp::with_library(Ok(Library::open_in_memory().unwrap()));
+        let id = app.exams[0].id;
+
+        // Same screen: the message stays.
+        app.status = Some("Something happened.".to_string());
+        app.pending_delete = Some(42);
+        app.update_state(|state| state.request_navigate(NavItem::Library));
+        assert_eq!(app.status.as_deref(), Some("Something happened."));
+
+        // New screen: it goes.
+        app.update_state(|state| state.open_exam(id));
+        assert_eq!(app.state.screen(), Screen::ExamDetail(id));
+        assert_eq!(app.status, None);
+        assert_eq!(app.pending_delete, None);
+
+        app.status = Some("This exam has no questions.".to_string());
+        app.update_state(AppState::back_to_library);
+        assert_eq!(app.status, None);
+    }
+
+    #[test]
+    fn retry_restarts_the_same_session() {
+        let mut app = ExamForgeApp::with_library(Ok(Library::open_in_memory().unwrap()));
+        let id = app.exams[0].id;
+        app.open_exam(id);
+        let exam = app.opened.as_ref().map(|o| o.exam.clone()).unwrap();
+        app.update_state(|state| state.start_practice(PracticeSession::new(id, &exam).unwrap()));
+        app.state.practice_mut().unwrap().toggle('b');
+        app.update_state(AppState::finish_practice);
+        app.update_state(|state| {
+            state.restart_practice();
+        });
+        assert_eq!(app.state.screen(), Screen::Practice);
+        assert!(!app.state.practice().unwrap().has_answers());
+    }
+
+    #[test]
+    fn damaged_rows_are_listed_and_deletable() {
+        let mut library = Library::open_in_memory().unwrap();
+        let id = library
+            .insert(include_str!("../../../tests/fixtures/valid-minimal.md"))
+            .unwrap();
+        library.damage_for_test(id);
+        let mut app = ExamForgeApp::with_library(Ok(library));
+        assert_eq!(app.exams.len(), 1);
+        assert_eq!(app.damaged.len(), 1);
+        assert_eq!(app.damaged[0].id, id);
+
+        app.delete_exam(id);
+        assert!(app.damaged.is_empty());
+        assert_eq!(app.status, None);
+        assert_eq!(app.exams.len(), 1);
+    }
+
+    /// Every non-ASCII character in the UI sources must exist in egui's
+    /// default fonts, or it would show as a box. The app enables no emoji
+    /// or system fonts.
     #[test]
     fn ui_symbols_are_in_default_fonts() {
+        const SOURCES: [(&str, &str); 3] = [
+            ("ui.rs", include_str!("ui.rs")),
+            ("ui/content.rs", include_str!("ui/content.rs")),
+            ("state.rs", include_str!("state.rs")),
+        ];
         let mut fonts = egui::epaint::text::Fonts::new(
             egui::epaint::text::TextOptions::default(),
             egui::FontDefinitions::default(),
         );
         let font = egui::FontId::proportional(14.0);
         let mut view = fonts.with_pixels_per_point(1.0);
-        for text in UI_SYMBOLS {
-            assert!(view.has_glyphs(&font, text), "missing glyph for {text:?}");
+        let mut seen = std::collections::BTreeSet::new();
+        for (file, source) in SOURCES {
+            for c in source.chars().filter(|c| !c.is_ascii()) {
+                if seen.insert(c) {
+                    assert!(
+                        view.has_glyphs(&font, &c.to_string()),
+                        "missing glyph for {c:?} (U+{:04X}) used in {file}",
+                        u32::from(c)
+                    );
+                }
+            }
         }
+        assert!(!seen.is_empty(), "the scan found the UI's symbols");
         // Sanity check: an emoji is not available, so the test is meaningful.
         assert!(!view.has_glyphs(&font, "\u{1F4DA}"));
     }

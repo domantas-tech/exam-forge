@@ -7,15 +7,16 @@
 //!
 //! The built-in ISTQB CTFL excerpt is compiled into the app and written to
 //! the database every time it is opened, so it is always present and always
-//! listed first. Built-in exams cannot be deleted.
+//! listed first. Built-in exams cannot be deleted; built-in rows that no
+//! longer ship with the app are removed when the library is opened.
 //!
 //! This module has no GUI dependencies and is unit-tested directly.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params, params_from_iter};
 
 /// Database row ID of an exam.
 pub type ExamId = i64;
@@ -25,6 +26,17 @@ pub const BUILTIN_CTFL_KEY: &str = "istqb-ctfl-v4-sample-a-excerpt";
 
 /// EFF text of the built-in ISTQB CTFL excerpt.
 const CTFL_EFF: &str = include_str!("../../../docs/examples/istqb-ctfl-sample-a-excerpt.md");
+
+/// Every built-in exam shipped with this version: stable key and EFF text.
+const BUILTINS: &[(&str, &str)] = &[(BUILTIN_CTFL_KEY, CTFL_EFF)];
+
+/// How long to wait for another process that holds the database lock.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// SQL expression that is 1 for a built-in row and 0 otherwise, even when
+/// the `builtin` column holds an unexpected value. Anything other than 0
+/// counts as built-in, so a damaged row is never deleted by mistake.
+const BUILTIN_FLAG_SQL: &str = "(builtin IS NOT 0)";
 
 /// Current database schema version, stored in `PRAGMA user_version`.
 const SCHEMA_VERSION: i32 = 1;
@@ -51,6 +63,25 @@ pub struct ExamSummary {
     pub builtin: bool,
     /// Seconds since the Unix epoch.
     pub added_at: i64,
+}
+
+/// A library row whose details could not be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DamagedExam {
+    pub id: ExamId,
+    /// Built-in rows cannot be deleted.
+    pub builtin: bool,
+    /// What is wrong, for the user.
+    pub message: String,
+}
+
+/// The library list: healthy exams plus rows that could not be read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ListResult {
+    /// Built-in exams first, then by title (case-insensitive), then by ID.
+    pub exams: Vec<ExamSummary>,
+    /// Damaged rows, by ID.
+    pub damaged: Vec<DamagedExam>,
 }
 
 /// A stored exam, parsed and ready to use.
@@ -263,6 +294,7 @@ impl Library {
     }
 
     fn from_connection(conn: Connection, path: Option<PathBuf>) -> Result<Self, LibraryError> {
+        conn.busy_timeout(BUSY_TIMEOUT)?;
         let mut library = Library { conn, path };
         library.migrate()?;
         library.seed_builtins()?;
@@ -274,18 +306,40 @@ impl Library {
         self.path.as_deref()
     }
 
-    /// All exams: built-in ones first, then by title (case-insensitive).
-    pub fn list(&self) -> Result<Vec<ExamSummary>, LibraryError> {
+    /// All exams: built-in ones first, then by title (case-insensitive,
+    /// Unicode-aware), then by ID. A row that cannot be read does not hide
+    /// the others: it is reported in [`ListResult::damaged`].
+    pub fn list(&self) -> Result<ListResult, LibraryError> {
         let mut stmt = self.conn.prepare(&format!(
-            "SELECT {SUMMARY_COLUMNS} FROM exams \
-             ORDER BY builtin DESC, title COLLATE NOCASE, id"
+            "SELECT {SUMMARY_COLUMNS}, {BUILTIN_FLAG_SQL} FROM exams ORDER BY id"
         ))?;
-        let rows = stmt.query_map([], raw_summary_from_row)?;
-        let mut out = Vec::new();
+        let rows = stmt.query_map([], |row| {
+            let id: ExamId = row.get(0)?;
+            let builtin: i64 = row.get(9)?;
+            Ok((id, builtin != 0, raw_summary_from_row(row)))
+        })?;
+        let mut result = ListResult::default();
         for row in rows {
-            out.push(row?.into_summary()?);
+            let (id, builtin, raw) = row?;
+            let summary = raw
+                .map_err(|err| format!("its details could not be read ({err})"))
+                .and_then(|raw| {
+                    raw.into_summary().map_err(|err| match err {
+                        LibraryError::Corrupt { message, .. } => message,
+                        other => other.to_string(),
+                    })
+                });
+            match summary {
+                Ok(summary) => result.exams.push(summary),
+                Err(message) => result.damaged.push(DamagedExam {
+                    id,
+                    builtin,
+                    message,
+                }),
+            }
         }
-        Ok(out)
+        sort_exams(&mut result.exams);
+        Ok(result)
     }
 
     /// Loads and parses one exam.
@@ -334,7 +388,7 @@ impl Library {
         let builtin: Option<i64> = self
             .conn
             .query_row(
-                "SELECT builtin FROM exams WHERE id = ?1",
+                &format!("SELECT {BUILTIN_FLAG_SQL} FROM exams WHERE id = ?1"),
                 params![id],
                 |row| row.get(0),
             )
@@ -350,17 +404,40 @@ impl Library {
         }
     }
 
+    /// Puts an out-of-range value into a row, so tests in other modules
+    /// can see how damaged rows are handled.
+    #[cfg(test)]
+    pub(crate) fn damage_for_test(&mut self, id: ExamId) {
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE exams SET question_count = -1 WHERE id = ?1",
+                params![id],
+            )
+            .unwrap_or(0);
+        assert_eq!(changed, 1, "exam #{id} was not damaged");
+    }
+
     /// Creates or upgrades the schema. A database from a newer app version
     /// is left untouched.
     fn migrate(&mut self) -> Result<(), LibraryError> {
-        let version: i32 = self
+        let version = self.user_version()?;
+        if version > SCHEMA_VERSION {
+            return Err(LibraryError::NewerSchema(version));
+        }
+        if version == SCHEMA_VERSION {
+            return Ok(());
+        }
+        // Take the write lock first, then look again: another instance of
+        // the app may have migrated the database in the meantime.
+        let tx = self
             .conn
-            .query_row("PRAGMA user_version", [], |row| row.get(0))?;
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version: i32 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if version > SCHEMA_VERSION {
             return Err(LibraryError::NewerSchema(version));
         }
         if version == 0 {
-            let tx = self.conn.transaction()?;
             tx.execute_batch(
                 "CREATE TABLE exams (
                     id INTEGER PRIMARY KEY,
@@ -377,41 +454,74 @@ impl Library {
                 );",
             )?;
             tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
-            tx.commit()?;
         }
+        tx.commit()?;
         Ok(())
     }
 
-    /// Writes the built-in exams, replacing older copies. Safe to run on
+    fn user_version(&self) -> Result<i32, LibraryError> {
+        Ok(self
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))?)
+    }
+
+    /// Writes the built-in exams, replacing older copies, and removes
+    /// built-in rows that this version no longer ships. Safe to run on
     /// every start.
     fn seed_builtins(&mut self) -> Result<(), LibraryError> {
-        let exam = parse(CTFL_EFF).map_err(|errors| LibraryError::Corrupt {
-            id: None,
-            message: errors.join("; "),
-        })?;
-        self.conn.execute(
-            "INSERT INTO exams (builtin_key, title, source, description, question_count, \
-             time_limit_minutes, pass_percent, builtin, eff_text, added_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8, ?9) \
-             ON CONFLICT(builtin_key) DO UPDATE SET \
-             title = excluded.title, source = excluded.source, \
-             description = excluded.description, question_count = excluded.question_count, \
-             time_limit_minutes = excluded.time_limit_minutes, \
-             pass_percent = excluded.pass_percent, builtin = 1, eff_text = excluded.eff_text",
-            params![
-                BUILTIN_CTFL_KEY,
-                exam.title,
-                exam.source,
-                exam.description,
-                exam.question_count,
-                exam.time_limit_minutes,
-                exam.pass_percent,
-                CTFL_EFF,
-                now_unix_seconds(),
-            ],
+        let mut parsed = Vec::with_capacity(BUILTINS.len());
+        for (key, text) in BUILTINS {
+            let exam = parse(text).map_err(|errors| LibraryError::Corrupt {
+                id: None,
+                message: errors.join("; "),
+            })?;
+            parsed.push((*key, *text, exam));
+        }
+
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let placeholders: Vec<String> = (1..=BUILTINS.len()).map(|i| format!("?{i}")).collect();
+        tx.execute(
+            &format!(
+                "DELETE FROM exams WHERE builtin = 1 \
+                 AND (builtin_key IS NULL OR builtin_key NOT IN ({}))",
+                placeholders.join(", ")
+            ),
+            params_from_iter(BUILTINS.iter().map(|(key, _)| *key)),
         )?;
+        for (key, text, exam) in &parsed {
+            tx.execute(
+                "INSERT INTO exams (builtin_key, title, source, description, question_count, \
+                 time_limit_minutes, pass_percent, builtin, eff_text, added_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8, ?9) \
+                 ON CONFLICT(builtin_key) DO UPDATE SET \
+                 title = excluded.title, source = excluded.source, \
+                 description = excluded.description, question_count = excluded.question_count, \
+                 time_limit_minutes = excluded.time_limit_minutes, \
+                 pass_percent = excluded.pass_percent, builtin = 1, eff_text = excluded.eff_text",
+                params![
+                    key,
+                    exam.title,
+                    exam.source,
+                    exam.description,
+                    exam.question_count,
+                    exam.time_limit_minutes,
+                    exam.pass_percent,
+                    text,
+                    now_unix_seconds(),
+                ],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
+}
+
+/// Sorts built-in exams first, then by lowercased title (so non-ASCII
+/// letters fold too, unlike SQLite's `NOCASE`), then by ID.
+fn sort_exams(exams: &mut [ExamSummary]) {
+    exams.sort_by_cached_key(|e| (!e.builtin, e.title.to_lowercase(), e.id));
 }
 
 #[cfg(test)]
@@ -431,7 +541,7 @@ mod tests {
     }
 
     fn count(lib: &Library) -> usize {
-        lib.list().unwrap().len()
+        lib.list().unwrap().exams.len()
     }
 
     #[test]
@@ -442,7 +552,7 @@ mod tests {
     #[test]
     fn seed_creates_builtin_ctfl_first() {
         let lib = memory();
-        let list = lib.list().unwrap();
+        let list = lib.list().unwrap().exams;
         assert_eq!(list.len(), 1);
         let first = &list[0];
         assert!(first.builtin);
@@ -459,10 +569,10 @@ mod tests {
     #[test]
     fn seed_is_idempotent() {
         let mut lib = memory();
-        let before = lib.list().unwrap();
+        let before = lib.list().unwrap().exams;
         lib.seed_builtins().unwrap();
         lib.seed_builtins().unwrap();
-        assert_eq!(lib.list().unwrap(), before);
+        assert_eq!(lib.list().unwrap().exams, before);
     }
 
     #[test]
@@ -477,7 +587,7 @@ mod tests {
         };
 
         let lib = Library::open(&path).unwrap();
-        let list = lib.list().unwrap();
+        let list = lib.list().unwrap().exams;
         assert_eq!(list.len(), 2);
         assert_eq!(list.iter().filter(|e| e.builtin).count(), 1);
         assert!(list[0].builtin);
@@ -490,7 +600,13 @@ mod tests {
         let mut lib = memory();
         lib.insert(ALPHA_EXAM).unwrap();
         lib.insert(VALID_MINIMAL).unwrap();
-        let titles: Vec<_> = lib.list().unwrap().into_iter().map(|e| e.title).collect();
+        let titles: Vec<_> = lib
+            .list()
+            .unwrap()
+            .exams
+            .into_iter()
+            .map(|e| e.title)
+            .collect();
         assert!(titles[0].starts_with("ISTQB CTFL"), "{titles:?}");
         assert_eq!(titles[1], "AAA first alphabetically");
         assert_eq!(titles[2], "Minimal exam");
@@ -549,7 +665,7 @@ mod tests {
     #[test]
     fn delete_builtin_is_refused() {
         let mut lib = memory();
-        let id = lib.list().unwrap()[0].id;
+        let id = lib.list().unwrap().exams[0].id;
         assert!(matches!(lib.delete(id), Err(LibraryError::BuiltinReadOnly)));
         assert_eq!(count(&lib), 1);
     }
@@ -593,8 +709,116 @@ mod tests {
                 params![id],
             )
             .unwrap();
-        assert!(matches!(lib.list(), Err(LibraryError::Corrupt { .. })));
+        let list = lib.list().unwrap();
+        assert_eq!(list.exams.len(), 1, "the built-in exam is still listed");
+        assert_eq!(list.damaged.len(), 1);
+        assert_eq!(list.damaged[0].id, id);
+        assert!(!list.damaged[0].builtin);
+        assert!(list.damaged[0].message.contains("question count"));
         assert!(matches!(lib.get(id), Err(LibraryError::Corrupt { .. })));
+    }
+
+    #[test]
+    fn damaged_row_does_not_hide_others_and_can_be_deleted() {
+        let mut lib = memory();
+        let good = lib.insert(ALPHA_EXAM).unwrap();
+        let bad_type = lib.insert(VALID_MINIMAL).unwrap();
+        let bad_range = lib.insert(VALID_WARNINGS).unwrap();
+        // A wrong column type and an out-of-range value.
+        lib.conn
+            .execute(
+                "UPDATE exams SET title = x'00ff' WHERE id = ?1",
+                params![bad_type],
+            )
+            .unwrap();
+        lib.conn
+            .execute(
+                "UPDATE exams SET pass_percent = 300 WHERE id = ?1",
+                params![bad_range],
+            )
+            .unwrap();
+
+        let list = lib.list().unwrap();
+        let ids: Vec<_> = list.exams.iter().map(|e| e.id).collect();
+        assert_eq!(ids.len(), 2);
+        assert!(list.exams[0].builtin);
+        assert_eq!(ids[1], good);
+        let damaged: Vec<_> = list.damaged.iter().map(|d| d.id).collect();
+        assert_eq!(damaged, vec![bad_type, bad_range]);
+        assert!(list.damaged.iter().all(|d| !d.builtin));
+        assert!(list.damaged.iter().all(|d| !d.message.is_empty()));
+
+        lib.delete(bad_type).unwrap();
+        lib.delete(bad_range).unwrap();
+        let list = lib.list().unwrap();
+        assert!(list.damaged.is_empty());
+        assert_eq!(list.exams.len(), 2);
+    }
+
+    #[test]
+    fn damaged_builtin_flag_is_not_deletable() {
+        let mut lib = memory();
+        let id = lib.insert(VALID_MINIMAL).unwrap();
+        lib.conn
+            .execute(
+                "UPDATE exams SET builtin = 'yes', title = x'00' WHERE id = ?1",
+                params![id],
+            )
+            .unwrap();
+        let list = lib.list().unwrap();
+        assert_eq!(list.damaged.len(), 1);
+        assert!(list.damaged[0].builtin);
+        assert!(matches!(lib.delete(id), Err(LibraryError::BuiltinReadOnly)));
+    }
+
+    #[test]
+    fn seed_removes_builtins_no_longer_shipped() {
+        let mut lib = memory();
+        let user = lib.insert(VALID_MINIMAL).unwrap();
+        for (key, title) in [("old-retired-exam", "Old"), ("", "Keyless")] {
+            lib.conn
+                .execute(
+                    "INSERT INTO exams (builtin_key, title, question_count, builtin, eff_text, \
+                     added_at) VALUES (NULLIF(?1, ''), ?2, 1, 1, 'x', 0)",
+                    params![key, title],
+                )
+                .unwrap();
+        }
+        assert_eq!(count(&lib), 4);
+
+        lib.seed_builtins().unwrap();
+        let list = lib.list().unwrap().exams;
+        assert_eq!(list.len(), 2, "{list:?}");
+        assert!(list[0].builtin);
+        assert!(list[0].title.starts_with("ISTQB CTFL"));
+        assert_eq!(list[1].id, user);
+    }
+
+    #[test]
+    fn titles_sort_unicode_case_insensitively() {
+        let mut lib = memory();
+        let exam = |title: &str| {
+            ALPHA_EXAM.replace(
+                "title: AAA first alphabetically",
+                &format!("title: {title}"),
+            )
+        };
+        let zebra = lib.insert(&exam("zebra")).unwrap();
+        let upper = lib.insert(&exam("\u{c4}rger")).unwrap(); // "Ärger"
+        let lower = lib.insert(&exam("\u{e4}pfel")).unwrap(); // "äpfel"
+        let twin = lib.insert(&exam("zebra")).unwrap();
+        let ids: Vec<_> = lib.list().unwrap().exams.iter().map(|e| e.id).collect();
+        // "zebra" < "äpfel" < "ärger" by code point after lowercasing; equal
+        // titles fall back to the ID.
+        assert_eq!(ids[1..], [zebra, twin, lower, upper]);
+    }
+
+    #[test]
+    fn migrate_is_a_noop_when_current() {
+        let mut lib = memory();
+        lib.migrate().unwrap();
+        assert_eq!(lib.user_version().unwrap(), SCHEMA_VERSION);
+        assert_eq!(count(&lib), 1);
     }
 
     #[test]

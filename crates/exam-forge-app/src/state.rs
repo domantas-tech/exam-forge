@@ -86,11 +86,22 @@ pub enum Screen {
     StorageError,
 }
 
+/// A way of leaving a running practice session that waits for the user to
+/// confirm it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PendingLeave {
+    /// Open this side-menu entry. The session's answers are lost.
+    Navigate(NavItem),
+    /// Stop before the last question and show the score.
+    EndPractice,
+}
+
 /// Navigation state of the app.
 #[derive(Debug, Default)]
 pub struct AppState {
     screen: Screen,
     practice: Option<PracticeSession>,
+    pending_leave: Option<PendingLeave>,
 }
 
 impl AppState {
@@ -113,22 +124,92 @@ impl AppState {
         }
     }
 
+    /// Shows `screen`, dropping any unconfirmed request to leave practice.
+    fn set_screen(&mut self, screen: Screen) {
+        self.pending_leave = None;
+        self.screen = screen;
+    }
+
     /// Opens a side-menu entry. Any practice session is dropped.
     pub fn navigate(&mut self, item: NavItem) {
         self.practice = None;
-        self.screen = item.screen();
+        self.set_screen(item.screen());
+    }
+
+    /// The user clicked a side-menu entry.
+    ///
+    /// During practice, "Library" is already the active entry, so clicking
+    /// it does nothing. Another entry asks for confirmation first when the
+    /// session has answers that would be lost; without answers it opens
+    /// right away. On every other screen the entry opens right away.
+    pub fn request_navigate(&mut self, item: NavItem) {
+        if self.screen != Screen::Practice {
+            self.navigate(item);
+            return;
+        }
+        if item == NavItem::Library {
+            return;
+        }
+        if self
+            .practice
+            .as_ref()
+            .is_some_and(PracticeSession::has_answers)
+        {
+            self.pending_leave = Some(PendingLeave::Navigate(item));
+        } else {
+            self.navigate(item);
+        }
+    }
+
+    /// The user clicked "End now" during practice: ask for confirmation
+    /// before showing the score.
+    pub fn request_end_practice(&mut self) {
+        if self.screen == Screen::Practice && self.practice.is_some() {
+            self.pending_leave = Some(PendingLeave::EndPractice);
+        }
+    }
+
+    /// The request to leave practice that waits for confirmation, if any.
+    pub fn pending_leave(&self) -> Option<PendingLeave> {
+        self.pending_leave
+    }
+
+    /// Carries out the pending request to leave practice.
+    pub fn confirm_leave(&mut self) {
+        match self.pending_leave.take() {
+            Some(PendingLeave::Navigate(item)) => self.navigate(item),
+            Some(PendingLeave::EndPractice) => self.finish_practice(),
+            None => {}
+        }
+    }
+
+    /// Stays in practice.
+    pub fn cancel_leave(&mut self) {
+        self.pending_leave = None;
     }
 
     /// Shows the details of an exam. Any practice session is dropped.
     pub fn open_exam(&mut self, id: ExamId) {
         self.practice = None;
-        self.screen = Screen::ExamDetail(id);
+        self.set_screen(Screen::ExamDetail(id));
     }
 
     /// Starts a practice session.
     pub fn start_practice(&mut self, session: PracticeSession) {
         self.practice = Some(session);
-        self.screen = Screen::Practice;
+        self.set_screen(Screen::Practice);
+    }
+
+    /// Clears the answers of the current session and starts it again from
+    /// the first question. Returns `false` (and does nothing) without a
+    /// session.
+    pub fn restart_practice(&mut self) -> bool {
+        let Some(session) = self.practice.as_mut() else {
+            return false;
+        };
+        session.restart();
+        self.set_screen(Screen::Practice);
+        true
     }
 
     /// The running (or just finished) practice session.
@@ -144,20 +225,20 @@ impl AppState {
     /// for the results screen. Does nothing without a session.
     pub fn finish_practice(&mut self) {
         if self.practice.is_some() {
-            self.screen = Screen::Results;
+            self.set_screen(Screen::Results);
         }
     }
 
     /// Returns to the library list, dropping any practice session.
     pub fn back_to_library(&mut self) {
         self.practice = None;
-        self.screen = Screen::Library;
+        self.set_screen(Screen::Library);
     }
 
     /// Shows the storage error screen.
     pub fn storage_failed(&mut self) {
         self.practice = None;
-        self.screen = Screen::StorageError;
+        self.set_screen(Screen::StorageError);
     }
 }
 
@@ -291,6 +372,116 @@ mod tests {
         assert_eq!(state.screen(), Screen::StorageError);
         assert_eq!(state.active_nav(), NavItem::Library);
         assert!(state.practice().is_none());
+    }
+
+    #[test]
+    fn restart_practice_resets_in_place() {
+        let mut state = AppState::default();
+        assert!(!state.restart_practice(), "no session: nothing to restart");
+        assert_eq!(state.screen(), Screen::Library);
+
+        state.start_practice(session());
+        let s = state.practice_mut().unwrap();
+        s.toggle('b');
+        assert!(s.check().is_some());
+        assert!(s.go_next());
+        state.finish_practice();
+        assert_eq!(state.screen(), Screen::Results);
+
+        assert!(state.restart_practice());
+        assert_eq!(state.screen(), Screen::Practice);
+        let s = state.practice().unwrap();
+        assert_eq!(s.exam_id(), 7);
+        assert_eq!(s.current_index(), 0);
+        assert!(!s.has_answers());
+        assert_eq!(s.score().overall.answered, 0);
+    }
+
+    #[test]
+    fn library_entry_during_practice_does_nothing() {
+        let mut state = AppState::default();
+        state.start_practice(session());
+        state.practice_mut().unwrap().toggle('b');
+        state.request_navigate(NavItem::Library);
+        assert_eq!(state.screen(), Screen::Practice);
+        assert_eq!(state.pending_leave(), None);
+        assert!(state.practice().unwrap().has_answers());
+    }
+
+    #[test]
+    fn other_entry_without_answers_leaves_at_once() {
+        let mut state = AppState::default();
+        state.start_practice(session());
+        state.request_navigate(NavItem::Settings);
+        assert_eq!(state.screen(), Screen::Settings);
+        assert!(state.practice().is_none());
+    }
+
+    #[test]
+    fn other_entry_with_answers_asks_first() {
+        let mut state = AppState::default();
+        state.start_practice(session());
+        state.practice_mut().unwrap().toggle('b');
+
+        state.request_navigate(NavItem::About);
+        assert_eq!(state.screen(), Screen::Practice);
+        assert_eq!(
+            state.pending_leave(),
+            Some(PendingLeave::Navigate(NavItem::About))
+        );
+        state.cancel_leave();
+        assert_eq!(state.pending_leave(), None);
+        assert_eq!(state.screen(), Screen::Practice);
+        assert!(state.practice().is_some());
+
+        state.request_navigate(NavItem::About);
+        state.confirm_leave();
+        assert_eq!(state.screen(), Screen::About);
+        assert_eq!(state.pending_leave(), None);
+        assert!(state.practice().is_none());
+    }
+
+    #[test]
+    fn end_now_asks_first() {
+        let mut state = AppState::default();
+        state.request_end_practice();
+        assert_eq!(state.pending_leave(), None, "not practising");
+
+        state.start_practice(session());
+        state.request_end_practice();
+        assert_eq!(state.pending_leave(), Some(PendingLeave::EndPractice));
+        assert_eq!(state.screen(), Screen::Practice);
+        state.cancel_leave();
+        assert_eq!(state.screen(), Screen::Practice);
+
+        state.request_end_practice();
+        state.confirm_leave();
+        assert_eq!(state.screen(), Screen::Results);
+        assert!(state.practice().is_some());
+        assert_eq!(state.pending_leave(), None);
+
+        // Nothing pending: confirming does nothing.
+        state.confirm_leave();
+        assert_eq!(state.screen(), Screen::Results);
+    }
+
+    #[test]
+    fn nav_outside_practice_opens_at_once() {
+        let mut state = AppState::default();
+        state.start_practice(session());
+        state.finish_practice();
+        state.request_navigate(NavItem::Library);
+        assert_eq!(state.screen(), Screen::Library);
+        assert!(state.practice().is_none());
+    }
+
+    #[test]
+    fn changing_screen_drops_pending_leave() {
+        let mut state = AppState::default();
+        state.start_practice(session());
+        state.request_end_practice();
+        state.finish_practice();
+        assert_eq!(state.pending_leave(), None);
     }
 
     #[test]

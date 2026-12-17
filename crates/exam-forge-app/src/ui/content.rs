@@ -1,7 +1,7 @@
 //! Drawing EFF content (TEMPLATE_SPEC §4): inline spans, blocks and
 //! explanations.
 
-use eff::{Block, Content, Explanation, ExplanationPart, Span};
+use eff::{Align, Block, Content, Explanation, ExplanationPart, Span, Table};
 use eframe::egui::{self, Color32, RichText, text::LayoutJob};
 
 /// Width of one bullet indentation level.
@@ -50,6 +50,23 @@ pub(super) fn spans(ui: &mut egui::Ui, spans: &[Span]) {
     ui.add(egui::Label::new(spans_job(ui, None, spans, None)).wrap());
 }
 
+/// Layout of a table cell for a column's alignment. `Auto` is left, as in
+/// Markdown.
+fn cell_layout(align: Align) -> egui::Layout {
+    let align = match align {
+        Align::Auto | Align::Left => egui::Align::Min,
+        Align::Center => egui::Align::Center,
+        Align::Right => egui::Align::Max,
+    };
+    egui::Layout::top_down(align)
+}
+
+/// Draws one table cell, aligned as its column says.
+fn cell(ui: &mut egui::Ui, table: &Table, column: usize, text: &[Span]) {
+    let align = table.align.get(column).copied().unwrap_or(Align::Auto);
+    ui.with_layout(cell_layout(align), |ui| spans(ui, text));
+}
+
 /// Draws one content block.
 pub(super) fn block(ui: &mut egui::Ui, block: &Block) {
     match block {
@@ -80,20 +97,20 @@ pub(super) fn block(ui: &mut egui::Ui, block: &Block) {
                     .striped(true)
                     .num_columns(table.header.len())
                     .show(ui, |ui| {
-                        for cell in &table.header {
-                            let bold: Vec<Span> = cell
+                        for (column, text) in table.header.iter().enumerate() {
+                            let bold: Vec<Span> = text
                                 .iter()
                                 .map(|s| Span {
                                     bold: true,
                                     ..s.clone()
                                 })
                                 .collect();
-                            spans(ui, &bold);
+                            cell(ui, table, column, &bold);
                         }
                         ui.end_row();
                         for row in &table.rows {
-                            for cell in row {
-                                spans(ui, cell);
+                            for (column, text) in row.iter().enumerate() {
+                                cell(ui, table, column, text);
                             }
                             ui.end_row();
                         }
@@ -133,5 +150,19 @@ pub(super) fn explanation(ui: &mut egui::Ui, explanation: &Explanation) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cell_layout_follows_column_alignment() {
+        let cross = |a| cell_layout(a).horizontal_align();
+        assert_eq!(cross(Align::Auto), egui::Align::Min);
+        assert_eq!(cross(Align::Left), egui::Align::Min);
+        assert_eq!(cross(Align::Center), egui::Align::Center);
+        assert_eq!(cross(Align::Right), egui::Align::Max);
     }
 }
