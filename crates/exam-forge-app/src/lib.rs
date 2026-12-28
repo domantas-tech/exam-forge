@@ -4,6 +4,7 @@
 //!
 //! - [`library`] stores exams in a local SQLite database, with the built-in
 //!   ISTQB CTFL excerpt always listed first.
+//! - [`import`] checks a pasted reply or an exam file before it is saved.
 //! - [`practice`] runs a practice session: one question at a time, instant
 //!   feedback and a score at the end.
 //! - [`state`] holds the navigation state: the side-menu entry, the screen
@@ -14,6 +15,7 @@
 //! unit-tested directly. The app works fully offline: it never makes
 //! network calls.
 
+pub mod import;
 pub mod library;
 pub mod practice;
 pub mod state;

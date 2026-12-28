@@ -5,9 +5,11 @@
 //! [`crate::practice`].
 
 mod content;
+mod import;
 
 use eframe::egui::{self, Color32, RichText};
 
+use crate::import::ImportState;
 use crate::library::{DamagedExam, ExamId, ExamSummary, Library, StoredExam};
 use crate::practice::{self, PracticeSession, QuestionResult, Tally};
 use crate::state::{APP_NAME, APP_TAGLINE, APP_VERSION, AppState, NavItem, PendingLeave, Screen};
@@ -46,6 +48,10 @@ pub struct ExamForgeApp {
     pending_delete: Option<ExamId>,
     /// A one-line message shown above the library list.
     status: Option<String>,
+    /// The pasted text and the exam waiting to be added.
+    import: ImportState,
+    /// "Open file" was clicked; the dialog opens after this frame is drawn.
+    choose_file: bool,
 }
 
 impl ExamForgeApp {
@@ -66,6 +72,8 @@ impl ExamForgeApp {
             opened: None,
             pending_delete: None,
             status: None,
+            import: ImportState::default(),
+            choose_file: false,
         };
         if app.library.is_err() {
             app.state.storage_failed();
@@ -648,7 +656,7 @@ impl ExamForgeApp {
 }
 
 impl eframe::App for ExamForgeApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         egui::Panel::left("nav")
             .resizable(false)
             .exact_size(NAV_WIDTH)
@@ -664,7 +672,7 @@ impl eframe::App for ExamForgeApp {
                         Screen::ExamDetail(id) => self.exam_detail_ui(ui, id),
                         Screen::Practice => self.practice_ui(ui),
                         Screen::Results => self.results_ui(ui),
-                        Screen::Import => import_ui(ui),
+                        Screen::Import => self.import_ui(ui),
                         Screen::Settings => self.settings_ui(ui),
                         Screen::About => about_ui(ui),
                         Screen::StorageError => match &self.library {
@@ -674,15 +682,9 @@ impl eframe::App for ExamForgeApp {
                     }
                 });
         });
-    }
-}
 
-fn import_ui(ui: &mut egui::Ui) {
-    ui.heading("Import");
-    ui.add_space(8.0);
-    ui.label(
-        "Coming soon: paste an AI reply that contains an exam, or open a .md, .zip or .pdf file.",
-    );
+        self.handle_import_files(ui.ctx(), frame);
+    }
 }
 
 fn about_ui(ui: &mut egui::Ui) {
@@ -891,9 +893,11 @@ mod tests {
     /// or system fonts.
     #[test]
     fn ui_symbols_are_in_default_fonts() {
-        const SOURCES: [(&str, &str); 3] = [
+        const SOURCES: [(&str, &str); 5] = [
             ("ui.rs", include_str!("ui.rs")),
             ("ui/content.rs", include_str!("ui/content.rs")),
+            ("ui/import.rs", include_str!("ui/import.rs")),
+            ("import.rs", include_str!("import.rs")),
             ("state.rs", include_str!("state.rs")),
         ];
         let mut fonts = egui::epaint::text::Fonts::new(

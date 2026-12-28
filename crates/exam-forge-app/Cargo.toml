@@ -23,6 +23,8 @@ eframe = { version = "0.38.1", default-features = false, features = [
 eff = { path = "../eff" }
 rusqlite = { version = "0.44", features = ["bundled"] }
 directories = "6"
+# Native "Open file" dialog.
+rfd = "0.18"
 
 [dev-dependencies]
 tempfile = "3"

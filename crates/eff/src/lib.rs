@@ -13,6 +13,7 @@ mod lines;
 mod load;
 mod model;
 mod parser;
+mod paste;
 
 pub use diagnostic::{Code, Diagnostic, Severity};
 pub use lines::SourceLine;
@@ -21,6 +22,7 @@ pub use model::{
     Align, AnswerOption, Block, BulletItem, Content, Exam, Explanation, ExplanationPart, ImageRef,
     Question, Section, Span, Table,
 };
+pub use paste::{PasteOutcome, parse_pasted};
 
 /// The result of parsing: the exam if there were no errors, and every
 /// diagnostic sorted by line (file-level ones last).

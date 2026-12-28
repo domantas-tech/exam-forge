@@ -17,6 +17,10 @@ saving needed, works with any AI chat (Gemini, ChatGPT, Claude…).
 - On success, store the exam in the app's library (offline, local disk).
 - Opening `.md`, `.zip` and `.pdf` files remains supported.
 
+Status: pasting and `.md` files (file dialog or drag and drop) are built.
+`.zip` and `.pdf` files are not built yet; the app says so when one is
+opened.
+
 ### 2. Add pictures from PDF (crop tool)
 AI chats cannot hand back images, so the app gets them from the source PDF.
 
