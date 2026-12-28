@@ -95,10 +95,10 @@ jobs:
           # Pinned (not macos-latest) so a runner image change cannot silently
           # change the SDK or minimum macOS version of release builds. The
           # Apple Silicon runner cross-compiles the Intel build as well.
-          - os: macos-14
+          - os: macos-15
             target: aarch64-apple-darwin
             archive: tar.gz
-          - os: macos-14
+          - os: macos-15
             target: x86_64-apple-darwin
             archive: tar.gz
     steps:
