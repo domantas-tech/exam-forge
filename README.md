@@ -137,8 +137,12 @@ cargo test
 
 ## Releasing (maintainers)
 
-Releases are made by pushing a `vX.Y.Z` tag whose version matches
-`version` in `crates/exam-forge-app/Cargo.toml`. The release workflow builds
-the app for Windows, macOS (Apple Silicon and Intel) and Linux and attaches
-the archives and checksums to a GitHub release. If the tag and the crate
-version differ, the workflow fails before building.
+Raise `version` in `crates/exam-forge-app/Cargo.toml` (and run `cargo build`
+so `Cargo.lock` follows) in a normal pull request. When it is merged into
+`main`, the release workflow sees that the version has no `vX.Y.Z` tag yet,
+builds the app for Windows, macOS (Apple Silicon and Intel) and Linux, and
+publishes a GitHub release with the archives, checksums and tag. If any build
+fails, nothing is published. Merges that keep the version release nothing.
+
+Pushing a `vX.Y.Z` tag by hand also works; it must match the app version.
+Running the workflow manually only makes test builds.
