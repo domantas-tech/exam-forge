@@ -4,6 +4,8 @@
 //!
 //! - [`library`] stores exams in a local SQLite database, with the built-in
 //!   ISTQB CTFL excerpt always listed first.
+//! - [`compare`] finds questions worth checking against the source and fixes
+//!   their text.
 //! - [`import`] checks a pasted reply or an exam file before it is saved.
 //! - [`pdf`] draws the pages of a source PDF.
 //! - [`pictures`] lists an exam's pictures and crops them from a page.
@@ -17,6 +19,7 @@
 //! unit-tested directly. The app works fully offline: it never makes
 //! network calls.
 
+pub mod compare;
 pub mod import;
 pub mod library;
 pub mod pdf;

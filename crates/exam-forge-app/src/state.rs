@@ -76,6 +76,8 @@ pub enum Screen {
     ExamDetail(ExamId),
     /// Cropping one of an exam's pictures from a PDF.
     CropPicture(ExamId),
+    /// Comparing an exam's questions with the source PDF.
+    Compare(ExamId),
     /// A running practice session.
     Practice,
     /// The score of the last practice session.
@@ -118,6 +120,7 @@ impl AppState {
             Screen::Library
             | Screen::ExamDetail(_)
             | Screen::CropPicture(_)
+            | Screen::Compare(_)
             | Screen::Practice
             | Screen::Results
             | Screen::StorageError => NavItem::Library,
@@ -201,6 +204,12 @@ impl AppState {
     pub fn open_crop(&mut self, id: ExamId) {
         self.practice = None;
         self.set_screen(Screen::CropPicture(id));
+    }
+
+    /// Shows the compare screen of an exam.
+    pub fn open_compare(&mut self, id: ExamId) {
+        self.practice = None;
+        self.set_screen(Screen::Compare(id));
     }
 
     /// Starts a practice session.
@@ -335,6 +344,9 @@ mod tests {
         assert_eq!(state.active_nav(), NavItem::Library);
         state.open_crop(3);
         assert_eq!(state.screen(), Screen::CropPicture(3));
+        assert_eq!(state.active_nav(), NavItem::Library);
+        state.open_compare(3);
+        assert_eq!(state.screen(), Screen::Compare(3));
         assert_eq!(state.active_nav(), NavItem::Library);
     }
 

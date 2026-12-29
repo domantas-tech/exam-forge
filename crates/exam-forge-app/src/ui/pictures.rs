@@ -3,16 +3,14 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::Path;
 
-use eframe::egui::{self, Color32, ColorImage, RichText, TextureHandle, TextureOptions};
-use image::RgbImage;
+use eframe::egui::{self, Color32, RichText, TextureHandle};
 
+use super::viewer::{DrawnPage, load_texture, max_texture_side};
 use super::{ExamForgeApp, good_color};
 use crate::library::ExamId;
-use crate::pdf::{PdfDocument, RENDER_SCALE};
+use crate::pdf::RENDER_SCALE;
 use crate::pictures::{self, PictureSlot, Selection};
-use crate::state::Screen;
 
 /// On-screen points per PDF point for a picture shown in a question, so
 /// labels come out a little larger than normal text in the PDF.
@@ -86,102 +84,16 @@ impl Pictures {
     }
 }
 
-fn max_texture_side(ctx: &egui::Context) -> u32 {
-    u32::try_from(ctx.input(|i| i.max_texture_side)).unwrap_or(u32::MAX)
-}
-
-fn load_texture(ctx: &egui::Context, name: &str, picture: &RgbImage) -> TextureHandle {
-    let size = [picture.width() as usize, picture.height() as usize];
-    let options = TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
-    ctx.load_texture(name, ColorImage::from_rgb(size, picture.as_raw()), options)
-}
-
-/// The crop tool. The PDF stays open between pictures, on the same page.
-#[derive(Default)]
+/// The crop tool; the PDF itself is in the shared viewer.
+#[derive(Debug, Default)]
 pub(super) struct CropTool {
-    document: Option<PdfDocument>,
-    /// Shown page, counted from 0.
-    page: usize,
-    /// The drawn page, or why it could not be drawn. `None` until drawn.
-    drawn: Option<Result<DrawnPage, String>>,
-    selection: Option<Selection>,
+    pub(super) selection: Option<Selection>,
     /// The picture to crop.
     target: Option<PictureSlot>,
-    /// Open the PDF file dialog after this frame.
-    choose_pdf: bool,
-    message: Option<String>,
-}
-
-struct DrawnPage {
-    image: RgbImage,
-    texture: TextureHandle,
-}
-
-impl std::fmt::Debug for CropTool {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("CropTool")
-            .field("document", &self.document)
-            .field("page", &self.page)
-            .field("selection", &self.selection)
-            .field("target", &self.target)
-            .finish_non_exhaustive()
-    }
-}
-
-impl CropTool {
-    fn open_pdf(&mut self, path: &Path) {
-        match PdfDocument::open(path) {
-            Ok(document) => {
-                self.document = Some(document);
-                self.go_to(0);
-            }
-            Err(message) => self.message = Some(message),
-        }
-    }
-
-    /// Shows a page (counted from 0), or the last one if there are fewer.
-    fn go_to(&mut self, page: usize) {
-        let last = self.page_count().saturating_sub(1);
-        self.page = page.min(last);
-        self.drawn = None;
-        self.selection = None;
-        self.message = None;
-    }
-
-    fn page_count(&self) -> usize {
-        self.document.as_ref().map_or(0, PdfDocument::page_count)
-    }
-
-    /// Draws the current page if that has not been done yet.
-    fn draw_page(&mut self, ctx: &egui::Context) {
-        if self.drawn.is_some() {
-            return;
-        }
-        let Some(document) = &self.document else {
-            return;
-        };
-        self.drawn = Some(document.render_page(self.page).map(|image| {
-            let side = max_texture_side(ctx);
-            let texture = if image.width().max(image.height()) > side {
-                load_texture(ctx, "pdf page", &pictures::fit(image.clone(), side))
-            } else {
-                load_texture(ctx, "pdf page", &image)
-            };
-            DrawnPage { image, texture }
-        }));
-    }
-
-    fn can_save(&self) -> bool {
-        match (&self.drawn, self.selection) {
-            (Some(Ok(page)), Some(selection)) => selection.is_big_enough(&page.image),
-            _ => false,
-        }
-    }
 }
 
 enum CropAction {
     Page(usize),
-    ChoosePdf,
     Save,
     Cancel,
 }
@@ -256,8 +168,8 @@ impl ExamForgeApp {
     fn start_crop(&mut self, id: ExamId, slot: PictureSlot) {
         self.crop.target = Some(slot);
         self.crop.selection = None;
-        self.crop.message = None;
-        self.crop.choose_pdf = self.crop.document.is_none();
+        self.viewer.message = None;
+        self.viewer.choose_pdf = self.viewer.page_count() == 0;
         self.update_state(|state| state.open_crop(id));
     }
 
@@ -283,10 +195,17 @@ impl ExamForgeApp {
         }
     }
 
+    fn can_save_crop(&self) -> bool {
+        match (self.viewer.drawn(), self.crop.selection) {
+            (Some(Ok(page)), Some(selection)) => selection.is_big_enough(&page.image),
+            _ => false,
+        }
+    }
+
     /// Crops the selection, stores it and goes back to the exam's page.
     fn save_crop(&mut self, id: ExamId) {
         let (Some(target), Some(Ok(page)), Some(selection)) =
-            (&self.crop.target, &self.crop.drawn, self.crop.selection)
+            (&self.crop.target, self.viewer.drawn(), self.crop.selection)
         else {
             return;
         };
@@ -297,16 +216,15 @@ impl ExamForgeApp {
                     self.crop.selection = None;
                     self.update_state(|state| state.open_exam(id));
                 } else {
-                    self.crop.message = self.status.take();
+                    self.viewer.message = self.status.take();
                 }
             }
-            Err(message) => self.crop.message = Some(message),
+            Err(message) => self.viewer.message = Some(message),
         }
     }
 
     pub(super) fn crop_ui(&mut self, ui: &mut egui::Ui, id: ExamId) {
         let mut action = None;
-        let pages = self.crop.page_count();
 
         if let Some(target) = &self.crop.target {
             ui.heading(format!("Picture for {}", target.questions_label()));
@@ -316,63 +234,35 @@ impl ExamForgeApp {
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             let save = egui::Button::new(RichText::new("Save picture").strong());
-            if ui.add_enabled(self.crop.can_save(), save).clicked() {
+            if ui.add_enabled(self.can_save_crop(), save).clicked() {
                 action = Some(CropAction::Save);
             }
             if ui.button("Cancel").clicked() {
                 action = Some(CropAction::Cancel);
             }
             ui.separator();
-            if pages > 0 {
-                let page = self.crop.page;
-                if ui.add_enabled(page > 0, egui::Button::new("‹")).clicked() {
-                    action = Some(CropAction::Page(page.saturating_sub(1)));
-                }
-                ui.label("Page");
-                let mut number = page + 1;
-                let response = ui
-                    .add(egui::DragValue::new(&mut number).range(1..=pages))
-                    .on_hover_text("Click and type a page number.");
-                if response.changed() && number != page + 1 {
-                    action = Some(CropAction::Page(number.saturating_sub(1)));
-                }
-                ui.label(format!("of {pages}"));
-                if ui
-                    .add_enabled(page + 1 < pages, egui::Button::new("›"))
-                    .clicked()
-                {
-                    action = Some(CropAction::Page(page + 1));
-                }
-                ui.separator();
-            }
-            let label = if pages > 0 {
-                "Other PDF…"
-            } else {
-                "Open PDF…"
-            };
-            if ui.button(label).clicked() {
-                action = Some(CropAction::ChoosePdf);
+            if let Some(page) = self.viewer.controls(ui) {
+                action = Some(CropAction::Page(page));
             }
         });
-        if let Some(document) = &self.crop.document {
+        if let Some(name) = self.viewer.file_name() {
             ui.weak(format!(
-                "{} — drag a rectangle around the picture, then click Save picture.",
-                document.file_name()
+                "{name} — drag a rectangle around the picture, then click Save picture."
             ));
         } else {
             ui.label("Open the PDF that the exam came from.");
         }
-        if let Some(message) = &self.crop.message {
+        if let Some(message) = &self.viewer.message {
             ui.colored_label(ui.visuals().error_fg_color, message);
         }
         ui.add_space(6.0);
 
-        self.crop.draw_page(ui.ctx());
-        match &self.crop.drawn {
+        self.viewer.draw_page(ui.ctx());
+        match self.viewer.drawn() {
             Some(Ok(page)) => {
                 // A new scroll position for every page.
                 egui::ScrollArea::vertical()
-                    .id_salt(("pdf page", self.crop.page))
+                    .id_salt(("pdf page", self.viewer.page()))
                     .auto_shrink([false, false])
                     .show(ui, |ui| page_ui(ui, page, &mut self.crop.selection));
             }
@@ -383,8 +273,10 @@ impl ExamForgeApp {
         }
 
         match action {
-            Some(CropAction::Page(page)) => self.crop.go_to(page),
-            Some(CropAction::ChoosePdf) => self.crop.choose_pdf = true,
+            Some(CropAction::Page(page)) => {
+                self.viewer.go_to(page);
+                self.crop.selection = None;
+            }
             Some(CropAction::Save) => self.save_crop(id),
             Some(CropAction::Cancel) => {
                 self.crop.selection = None;
@@ -392,24 +284,6 @@ impl ExamForgeApp {
             }
             None => {}
         }
-    }
-
-    /// Opens the PDF file dialog when it was asked for.
-    pub(super) fn handle_pdf_dialog(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
-        if !std::mem::take(&mut self.crop.choose_pdf)
-            || !matches!(self.state.screen(), Screen::CropPicture(_))
-        {
-            return;
-        }
-        let path = rfd::FileDialog::new()
-            .set_title("Open the source PDF")
-            .add_filter("PDF files", &["pdf"])
-            .set_parent(frame)
-            .pick_file();
-        if let Some(path) = path {
-            self.crop.open_pdf(&path);
-        }
-        ctx.request_repaint();
     }
 }
 
@@ -477,6 +351,7 @@ fn shorten(text: &str) -> String {
 mod tests {
     use super::*;
     use crate::library::Library;
+    use crate::state::Screen;
 
     #[test]
     fn a_picture_is_cropped_stored_and_removed() {
@@ -493,12 +368,12 @@ mod tests {
         // Without an open PDF, the crop tool asks for one.
         app.start_crop(id, slot.clone());
         assert_eq!(app.state.screen(), Screen::CropPicture(id));
-        assert!(std::mem::take(&mut app.crop.choose_pdf));
-        app.crop.open_pdf(&pdf);
-        app.crop.go_to(9);
-        assert_eq!(app.crop.page, 1);
-        app.crop.draw_page(&egui::Context::default());
-        assert!(!app.crop.can_save());
+        assert!(std::mem::take(&mut app.viewer.choose_pdf));
+        app.pdf_chosen(&pdf);
+        app.viewer.go_to(9);
+        assert_eq!(app.viewer.page(), 1);
+        app.viewer.draw_page(&egui::Context::default());
+        assert!(!app.can_save_crop());
         app.save_crop(id);
         assert_eq!(app.state.screen(), Screen::CropPicture(id));
 
@@ -507,7 +382,7 @@ mod tests {
             from: (0.35, 0.3),
             to: (0.55, 0.5),
         });
-        assert!(app.crop.can_save());
+        assert!(app.can_save_crop());
         app.save_crop(id);
         assert_eq!(app.state.screen(), Screen::ExamDetail(id));
 
@@ -519,26 +394,12 @@ mod tests {
 
         // The next picture reuses the open PDF.
         app.start_crop(id, slot.clone());
-        assert!(!app.crop.choose_pdf);
-        assert_eq!(app.crop.page, 1);
+        assert!(!app.viewer.choose_pdf);
+        assert_eq!(app.viewer.page(), 1);
 
         app.store_picture(id, &slot.path, None);
         app.open_exam(id);
         assert!(!app.pictures.has(&slot.path));
-    }
-
-    #[test]
-    fn a_bad_pdf_keeps_the_open_one() {
-        let dir = tempfile::tempdir().unwrap();
-        let good = dir.path().join("good");
-        std::fs::write(&good, crate::pdf::test_pdf(1)).unwrap();
-        let bad = dir.path().join("bad");
-        std::fs::write(&bad, b"nonsense").unwrap();
-        let mut crop = CropTool::default();
-        crop.open_pdf(&good);
-        crop.open_pdf(&bad);
-        assert!(crop.message.as_ref().unwrap().contains("bad"));
-        assert_eq!(crop.page_count(), 1);
     }
 
     #[test]

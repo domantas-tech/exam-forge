@@ -4,9 +4,11 @@
 //! [`crate::state`], storage in [`crate::library`] and practice logic in
 //! [`crate::practice`].
 
+mod compare;
 mod content;
 mod import;
 mod pictures;
+mod viewer;
 
 use eframe::egui::{self, Color32, RichText};
 
@@ -53,8 +55,11 @@ pub struct ExamForgeApp {
     import: ImportState,
     /// The pictures of the opened exam.
     pictures: pictures::Pictures,
-    /// The crop tool, with the PDF that is open in it.
     crop: pictures::CropTool,
+    /// The compare screen of the opened exam.
+    compare: compare::CompareState,
+    /// The open source PDF.
+    viewer: viewer::PdfViewer,
     /// "Open file" was clicked; the dialog opens after this frame is drawn.
     choose_file: bool,
 }
@@ -80,6 +85,8 @@ impl ExamForgeApp {
             import: ImportState::default(),
             pictures: pictures::Pictures::default(),
             crop: pictures::CropTool::default(),
+            compare: compare::CompareState::default(),
+            viewer: viewer::PdfViewer::default(),
             choose_file: false,
         };
         if app.library.is_err() {
@@ -265,21 +272,33 @@ impl ExamForgeApp {
     }
 
     fn open_exam(&mut self, id: ExamId) {
+        if self.load_exam(id) {
+            self.status = None;
+            self.pending_delete = None;
+            self.update_state(|state| state.open_exam(id));
+        }
+    }
+
+    /// Loads an exam with its pictures and compare notes. Returns false,
+    /// with a status message, if that failed.
+    fn load_exam(&mut self, id: ExamId) -> bool {
         let Ok(library) = &self.library else {
-            return;
+            return false;
         };
         let loaded = library
             .get(id)
-            .and_then(|stored| Ok((stored, library.pictures(id)?)));
+            .and_then(|stored| Ok((stored, library.pictures(id)?, library.reviews(id)?)));
         match loaded {
-            Ok((stored, pictures)) => {
+            Ok((stored, pictures, reviews)) => {
                 self.pictures = pictures::Pictures::new(&stored.exam, pictures);
+                self.compare = compare::CompareState::new(&stored.exam, reviews);
                 self.opened = Some(stored);
-                self.status = None;
-                self.pending_delete = None;
-                self.update_state(|state| state.open_exam(id));
+                true
             }
-            Err(err) => self.status = Some(err.to_string()),
+            Err(err) => {
+                self.status = Some(err.to_string());
+                false
+            }
         }
     }
 
@@ -353,6 +372,7 @@ impl ExamForgeApp {
         if let Some(status) = &self.status {
             ui.colored_label(ui.visuals().warn_fg_color, status);
         }
+        self.compare_entry_ui(ui, id);
         self.pictures_ui(ui, id);
     }
 
@@ -669,12 +689,24 @@ impl ExamForgeApp {
 
 impl eframe::App for ExamForgeApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        egui::Panel::left("nav")
-            .resizable(false)
-            .exact_size(NAV_WIDTH)
-            .show(ui, |ui| self.nav_ui(ui));
+        // The compare screen needs the width for two columns; it has its own
+        // way back.
+        let compare = match self.state.screen() {
+            Screen::Compare(id) => Some(id),
+            _ => None,
+        };
+        if compare.is_none() {
+            egui::Panel::left("nav")
+                .resizable(false)
+                .exact_size(NAV_WIDTH)
+                .show(ui, |ui| self.nav_ui(ui));
+        }
 
         egui::CentralPanel::default_margins().show(ui, |ui| {
+            if let Some(id) = compare {
+                self.compare_ui(ui, id);
+                return;
+            }
             if let Screen::CropPicture(id) = self.state.screen() {
                 // Has its own scroll area, so its buttons stay in view.
                 self.crop_ui(ui, id);
@@ -689,7 +721,7 @@ impl eframe::App for ExamForgeApp {
                         Screen::ExamDetail(id) => self.exam_detail_ui(ui, id),
                         Screen::Practice => self.practice_ui(ui),
                         Screen::Results => self.results_ui(ui),
-                        Screen::CropPicture(_) => {}
+                        Screen::CropPicture(_) | Screen::Compare(_) => {}
                         Screen::Import => self.import_ui(ui),
                         Screen::Settings => self.settings_ui(ui),
                         Screen::About => about_ui(ui),
@@ -912,11 +944,14 @@ mod tests {
     /// or system fonts.
     #[test]
     fn ui_symbols_are_in_default_fonts() {
-        const SOURCES: [(&str, &str); 8] = [
+        const SOURCES: [(&str, &str); 11] = [
             ("ui.rs", include_str!("ui.rs")),
             ("ui/content.rs", include_str!("ui/content.rs")),
             ("ui/import.rs", include_str!("ui/import.rs")),
             ("ui/pictures.rs", include_str!("ui/pictures.rs")),
+            ("ui/compare.rs", include_str!("ui/compare.rs")),
+            ("ui/viewer.rs", include_str!("ui/viewer.rs")),
+            ("compare.rs", include_str!("compare.rs")),
             ("pictures.rs", include_str!("pictures.rs")),
             ("pdf.rs", include_str!("pdf.rs")),
             ("import.rs", include_str!("import.rs")),

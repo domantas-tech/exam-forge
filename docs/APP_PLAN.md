@@ -51,6 +51,11 @@ detect this by itself, so it helps the user check:
 - Mark each as "checked". Allow quick inline fixes of a cell or a line,
   re-validated on save.
 
+Status: built. "Compare with source" is on the exam's own page. It can also go
+through all questions, not only the risky ones. A fix edits the text of one
+question and is saved only if the whole exam is still valid. The built-in
+exam can be compared but not changed.
+
 ### 4. Library
 The app keeps the user's exams in a local library and opens on it.
 
