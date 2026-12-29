@@ -93,10 +93,11 @@ jobs:
             target: x86_64-pc-windows-msvc
             archive: zip
           # Pinned (not macos-latest) so a runner image change cannot silently
-          # change the SDK or minimum macOS version of release builds. The
-          # Intel build has its own runner type, so the two do not compete for
-          # the scarce Apple Silicon runners.
-          - os: macos-15
+          # change the SDK or minimum macOS version of release builds. Both
+          # Mac builds use Intel runners, because free Apple Silicon runners
+          # are scarce and held releases up; the Apple Silicon build is
+          # cross-compiled.
+          - os: macos-15-intel
             target: aarch64-apple-darwin
             archive: tar.gz
           - os: macos-15-intel
@@ -126,6 +127,14 @@ jobs:
 
       - name: Build
         run: cargo build --release --locked -p exam-forge-app --target ${{ matrix.target }}
+
+      # Apple Silicon refuses to start programs without a valid signature. The
+      # linker adds an ad-hoc one; make sure it is there.
+      - name: Check Apple Silicon binary
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: |
+          lipo -archs target/aarch64-apple-darwin/release/exam-forge | grep -x arm64
+          codesign --verify --verbose target/aarch64-apple-darwin/release/exam-forge
 
       - name: Package (tar.gz)
         if: matrix.archive == 'tar.gz'
