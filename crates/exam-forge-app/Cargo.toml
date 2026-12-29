@@ -23,6 +23,9 @@ eframe = { version = "0.38.1", default-features = false, features = [
 eff = { path = "../eff" }
 rusqlite = { version = "0.44", features = ["bundled"] }
 directories = "6"
+# Renders pages of the source PDF for cropping pictures. Pure Rust.
+hayro = "0.10"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 # Native "Open file" dialog.
 rfd = "0.18"
 

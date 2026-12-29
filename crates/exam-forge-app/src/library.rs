@@ -39,7 +39,7 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const BUILTIN_FLAG_SQL: &str = "(builtin IS NOT 0)";
 
 /// Current database schema version, stored in `PRAGMA user_version`.
-const SCHEMA_VERSION: i32 = 1;
+const SCHEMA_VERSION: i32 = 2;
 
 /// File name of the library database inside the data folder.
 const DB_FILE_NAME: &str = "library.sqlite3";
@@ -402,11 +402,46 @@ impl Library {
             None => Err(LibraryError::NotFound(id)),
             Some(b) if b != 0 => Err(LibraryError::BuiltinReadOnly),
             Some(_) => {
-                self.conn
-                    .execute("DELETE FROM exams WHERE id = ?1", params![id])?;
+                let tx = self.conn.transaction()?;
+                tx.execute("DELETE FROM pictures WHERE exam_id = ?1", params![id])?;
+                tx.execute("DELETE FROM exams WHERE id = ?1", params![id])?;
+                tx.commit()?;
                 Ok(())
             }
         }
+    }
+
+    /// The pictures added to an exam: path and PNG or JPEG data.
+    pub fn pictures(&self, id: ExamId) -> Result<Vec<(String, Vec<u8>)>, LibraryError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT path, data FROM pictures WHERE exam_id = ?1 ORDER BY path")?;
+        let rows = stmt.query_map(params![id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Adds or replaces a picture. Built-in exams can have pictures too: the
+    /// pictures belong to the user, the exam text is not changed.
+    pub fn set_picture(&mut self, id: ExamId, path: &str, data: &[u8]) -> Result<(), LibraryError> {
+        let added = self.conn.execute(
+            "INSERT INTO pictures (exam_id, path, data) \
+             SELECT id, ?2, ?3 FROM exams WHERE id = ?1 \
+             ON CONFLICT (exam_id, path) DO UPDATE SET data = excluded.data",
+            params![id, path, data],
+        )?;
+        if added == 0 {
+            return Err(LibraryError::NotFound(id));
+        }
+        Ok(())
+    }
+
+    /// Removes a picture, if it is there.
+    pub fn remove_picture(&mut self, id: ExamId, path: &str) -> Result<(), LibraryError> {
+        self.conn.execute(
+            "DELETE FROM pictures WHERE exam_id = ?1 AND path = ?2",
+            params![id, path],
+        )?;
+        Ok(())
     }
 
     /// Puts an out-of-range value into a row, so tests in other modules
@@ -458,8 +493,19 @@ impl Library {
                     added_at INTEGER NOT NULL
                 );",
             )?;
-            tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
         }
+        if version < 2 {
+            // Pictures by the path the exam text uses for them.
+            tx.execute_batch(
+                "CREATE TABLE pictures (
+                    exam_id INTEGER NOT NULL REFERENCES exams (id) ON DELETE CASCADE,
+                    path TEXT NOT NULL,
+                    data BLOB NOT NULL,
+                    PRIMARY KEY (exam_id, path)
+                );",
+            )?;
+        }
+        tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
         tx.commit()?;
         Ok(())
     }
@@ -518,6 +564,11 @@ impl Library {
                 ],
             )?;
         }
+        // Pictures of built-in exams that no longer ship.
+        tx.execute(
+            "DELETE FROM pictures WHERE exam_id NOT IN (SELECT id FROM exams)",
+            [],
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -615,6 +666,58 @@ mod tests {
         assert!(titles[0].starts_with("ISTQB CTFL"), "{titles:?}");
         assert_eq!(titles[1], "AAA first alphabetically");
         assert_eq!(titles[2], "Minimal exam");
+    }
+
+    #[test]
+    fn pictures_are_stored_replaced_and_removed() {
+        let mut lib = memory();
+        let builtin = lib.list().unwrap().exams[0].id;
+        let user = lib.insert(VALID_MINIMAL).unwrap();
+        lib.set_picture(user, "images/b.png", b"1").unwrap();
+        lib.set_picture(user, "images/a.png", b"2").unwrap();
+        lib.set_picture(user, "images/b.png", b"3").unwrap();
+        lib.set_picture(builtin, "images/a.png", b"4").unwrap();
+        assert_eq!(
+            lib.pictures(user).unwrap(),
+            [
+                ("images/a.png".to_string(), b"2".to_vec()),
+                ("images/b.png".to_string(), b"3".to_vec())
+            ]
+        );
+        lib.remove_picture(user, "images/a.png").unwrap();
+        lib.remove_picture(user, "images/none.png").unwrap();
+        assert_eq!(lib.pictures(user).unwrap().len(), 1);
+
+        // Deleting an exam deletes its pictures only; starting the app
+        // again keeps those of the built-in exam.
+        lib.delete(user).unwrap();
+        lib.seed_builtins().unwrap();
+        assert!(lib.pictures(user).unwrap().is_empty());
+        assert_eq!(lib.pictures(builtin).unwrap().len(), 1);
+        assert!(matches!(
+            lib.set_picture(user, "images/a.png", b"5"),
+            Err(LibraryError::NotFound(id)) if id == user
+        ));
+    }
+
+    #[test]
+    fn version_1_library_is_upgraded_and_keeps_its_exams() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.sqlite3");
+        let id = {
+            let mut lib = Library::open(&path).unwrap();
+            let id = lib.insert(VALID_MINIMAL).unwrap();
+            // Back to what version 1 looked like.
+            lib.conn
+                .execute_batch("DROP TABLE pictures; PRAGMA user_version = 1;")
+                .unwrap();
+            id
+        };
+        let mut lib = Library::open(&path).unwrap();
+        assert_eq!(lib.user_version().unwrap(), 2);
+        assert_eq!(lib.get(id).unwrap().summary.title, "Minimal exam");
+        lib.set_picture(id, "images/a.png", b"1").unwrap();
+        assert_eq!(lib.pictures(id).unwrap().len(), 1);
     }
 
     #[test]

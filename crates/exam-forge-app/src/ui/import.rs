@@ -160,6 +160,14 @@ fn review_ui(ui: &mut egui::Ui, review: &Review, same_title: bool) -> bool {
             exam.time_limit_minutes,
             exam.pass_percent,
         ));
+        let pictures = crate::pictures::slots(exam).len();
+        if pictures > 0 {
+            ui.label(format!(
+                "{pictures} {}: you can add {} from the source PDF after adding the exam.",
+                plural(pictures, "picture"),
+                if pictures == 1 { "it" } else { "them" }
+            ));
+        }
         if same_title {
             ui.colored_label(
                 ui.visuals().warn_fg_color,

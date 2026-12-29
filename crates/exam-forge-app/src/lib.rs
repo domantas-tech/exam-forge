@@ -5,6 +5,8 @@
 //! - [`library`] stores exams in a local SQLite database, with the built-in
 //!   ISTQB CTFL excerpt always listed first.
 //! - [`import`] checks a pasted reply or an exam file before it is saved.
+//! - [`pdf`] draws the pages of a source PDF.
+//! - [`pictures`] lists an exam's pictures and crops them from a page.
 //! - [`practice`] runs a practice session: one question at a time, instant
 //!   feedback and a score at the end.
 //! - [`state`] holds the navigation state: the side-menu entry, the screen
@@ -17,6 +19,8 @@
 
 pub mod import;
 pub mod library;
+pub mod pdf;
+pub mod pictures;
 pub mod practice;
 pub mod state;
 pub mod ui;

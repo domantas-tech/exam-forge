@@ -6,6 +6,7 @@
 
 mod content;
 mod import;
+mod pictures;
 
 use eframe::egui::{self, Color32, RichText};
 
@@ -50,6 +51,10 @@ pub struct ExamForgeApp {
     status: Option<String>,
     /// The pasted text and the exam waiting to be added.
     import: ImportState,
+    /// The pictures of the opened exam.
+    pictures: pictures::Pictures,
+    /// The crop tool, with the PDF that is open in it.
+    crop: pictures::CropTool,
     /// "Open file" was clicked; the dialog opens after this frame is drawn.
     choose_file: bool,
 }
@@ -73,6 +78,8 @@ impl ExamForgeApp {
             pending_delete: None,
             status: None,
             import: ImportState::default(),
+            pictures: pictures::Pictures::default(),
+            crop: pictures::CropTool::default(),
             choose_file: false,
         };
         if app.library.is_err() {
@@ -261,8 +268,12 @@ impl ExamForgeApp {
         let Ok(library) = &self.library else {
             return;
         };
-        match library.get(id) {
-            Ok(stored) => {
+        let loaded = library
+            .get(id)
+            .and_then(|stored| Ok((stored, library.pictures(id)?)));
+        match loaded {
+            Ok((stored, pictures)) => {
+                self.pictures = pictures::Pictures::new(&stored.exam, pictures);
                 self.opened = Some(stored);
                 self.status = None;
                 self.pending_delete = None;
@@ -342,6 +353,7 @@ impl ExamForgeApp {
         if let Some(status) = &self.status {
             ui.colored_label(ui.visuals().warn_fg_color, status);
         }
+        self.pictures_ui(ui, id);
     }
 
     fn practice_ui(&mut self, ui: &mut egui::Ui) {
@@ -407,7 +419,7 @@ impl ExamForgeApp {
         ui.label(RichText::new(meta).weak());
         ui.add_space(4.0);
 
-        content::content(ui, &question.stem);
+        content::content(ui, &question.stem, &self.pictures);
         ui.add_space(8.0);
         ui.label(RichText::new(practice::select_hint(question.select_count())).italics());
         ui.add_space(4.0);
@@ -496,7 +508,7 @@ impl ExamForgeApp {
                     ui.set_width(ui.available_width());
                     ui.label(RichText::new("Explanation").strong());
                     ui.add_space(4.0);
-                    content::explanation(ui, explanation);
+                    content::explanation(ui, explanation, &self.pictures);
                 });
             }
         }
@@ -663,6 +675,11 @@ impl eframe::App for ExamForgeApp {
             .show(ui, |ui| self.nav_ui(ui));
 
         egui::CentralPanel::default_margins().show(ui, |ui| {
+            if let Screen::CropPicture(id) = self.state.screen() {
+                // Has its own scroll area, so its buttons stay in view.
+                self.crop_ui(ui, id);
+                return;
+            }
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
@@ -672,6 +689,7 @@ impl eframe::App for ExamForgeApp {
                         Screen::ExamDetail(id) => self.exam_detail_ui(ui, id),
                         Screen::Practice => self.practice_ui(ui),
                         Screen::Results => self.results_ui(ui),
+                        Screen::CropPicture(_) => {}
                         Screen::Import => self.import_ui(ui),
                         Screen::Settings => self.settings_ui(ui),
                         Screen::About => about_ui(ui),
@@ -684,6 +702,7 @@ impl eframe::App for ExamForgeApp {
         });
 
         self.handle_import_files(ui.ctx(), frame);
+        self.handle_pdf_dialog(ui.ctx(), frame);
     }
 }
 
@@ -893,10 +912,13 @@ mod tests {
     /// or system fonts.
     #[test]
     fn ui_symbols_are_in_default_fonts() {
-        const SOURCES: [(&str, &str); 5] = [
+        const SOURCES: [(&str, &str); 8] = [
             ("ui.rs", include_str!("ui.rs")),
             ("ui/content.rs", include_str!("ui/content.rs")),
             ("ui/import.rs", include_str!("ui/import.rs")),
+            ("ui/pictures.rs", include_str!("ui/pictures.rs")),
+            ("pictures.rs", include_str!("pictures.rs")),
+            ("pdf.rs", include_str!("pdf.rs")),
             ("import.rs", include_str!("import.rs")),
             ("state.rs", include_str!("state.rs")),
         ];

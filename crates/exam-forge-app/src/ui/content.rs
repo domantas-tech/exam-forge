@@ -4,6 +4,8 @@
 use eff::{Align, Block, Content, Explanation, ExplanationPart, Span, Table};
 use eframe::egui::{self, Color32, RichText, text::LayoutJob};
 
+use super::pictures::Pictures;
+
 /// Width of one bullet indentation level.
 const BULLET_INDENT: f32 = 18.0;
 
@@ -183,7 +185,7 @@ fn draw_table(ui: &mut egui::Ui, table: &Table) {
 }
 
 /// Draws one content block.
-pub(super) fn block(ui: &mut egui::Ui, block: &Block) {
+pub(super) fn block(ui: &mut egui::Ui, block: &Block, pictures: &Pictures) {
     match block {
         Block::Paragraph { lines } => {
             for line in lines {
@@ -210,31 +212,34 @@ pub(super) fn block(ui: &mut egui::Ui, block: &Block) {
             egui::Frame::group(ui.style()).show(ui, |ui| draw_table(ui, table));
         }
         Block::Image(image) => {
-            ui.label(RichText::new(format!("[Image: {}]", image.description)).italics())
-                .on_hover_text(format!("Pictures are not shown yet. File: {}", image.path));
+            if !pictures.show(ui, &image.path, &image.description) {
+                let text = RichText::new(format!("[Image: {}]", image.description)).italics();
+                ui.add(egui::Label::new(text).wrap())
+                    .on_hover_text("You can add this picture from the exam's page in the library.");
+            }
         }
     }
 }
 
 /// Draws a stem or other formatted content, with space between blocks.
-pub(super) fn content(ui: &mut egui::Ui, content: &Content) {
+pub(super) fn content(ui: &mut egui::Ui, content: &Content, pictures: &Pictures) {
     for (i, b) in content.blocks.iter().enumerate() {
         if i > 0 {
             ui.add_space(6.0);
         }
-        block(ui, b);
+        block(ui, b, pictures);
     }
 }
 
 /// Draws an explanation: free reasoning and per-option notes, in source
 /// order.
-pub(super) fn explanation(ui: &mut egui::Ui, explanation: &Explanation) {
+pub(super) fn explanation(ui: &mut egui::Ui, explanation: &Explanation, pictures: &Pictures) {
     for (i, part) in explanation.parts.iter().enumerate() {
         if i > 0 {
             ui.add_space(4.0);
         }
         match part {
-            ExplanationPart::Content(b) => block(ui, b),
+            ExplanationPart::Content(b) => block(ui, b, pictures),
             ExplanationPart::OptionNote { letter, lines } => {
                 for (n, line) in lines.iter().enumerate() {
                     let prefix = (n == 0).then(|| format!("{letter}) "));

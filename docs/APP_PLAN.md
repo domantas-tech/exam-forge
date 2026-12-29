@@ -34,6 +34,10 @@ AI chats cannot hand back images, so the app gets them from the source PDF.
   missing image shows its text description instead.
 - Fully offline: PDF pages are rendered locally.
 
+Status: built. The list is on the exam's own page, which opens right after
+an exam is added, so pictures can also be added later. Pictures are stored in
+the library database.
+
 ### 3. Compare with source (review screen)
 Real conversion runs showed that AIs can produce a file that passes every
 format check yet has swapped or missing table cells and reordered statement
@@ -116,7 +120,10 @@ Instant-feedback practice over all questions of an exam, in file order.
   versioned with `PRAGMA user_version`; a library from a newer app version
   is refused rather than changed.
 
+- **PDF rendering: `hayro`.** Pure Rust and permissively licensed, so it is
+  compiled into the app with no extra files to ship. Used by the crop tool
+  and later by the compare screen.
+
 ### Still open
 
-- PDF rendering library for the crop tool and the compare screen (must work
-  offline and be bundled with the app).
+Nothing at the moment.
