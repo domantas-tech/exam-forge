@@ -276,6 +276,15 @@ impl ExamForgeApp {
             if !self.compare.listed().contains(&current) {
                 self.compare.show_all = true;
             }
+            // The new text has not been compared yet.
+            let checked = self
+                .compare
+                .items
+                .get(current)
+                .is_some_and(|item| self.compare.is_checked(item));
+            if checked {
+                self.save_review(id, Some(false));
+            }
         } else {
             self.compare.errors = self.status.take().into_iter().collect();
         }
@@ -654,6 +663,7 @@ mod tests {
         let (mut app, id) = app();
         app.start_compare(id);
         app.show_question(2);
+        app.save_review(id, Some(true));
         app.start_edit(id);
         let text = app.compare.edit.clone().unwrap();
 
@@ -668,6 +678,7 @@ mod tests {
         assert_eq!(app.compare.current, 2);
         assert_eq!(app.state.screen(), Screen::Compare(id));
         app.open_exam(id);
+        assert_eq!(app.compare.progress(), (0, 2), "a fix needs a new check");
         app.show_question(2);
         app.start_edit(id);
         assert!(app.compare.edit.as_ref().unwrap().contains("right"));
