@@ -6,11 +6,20 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 
-use hayro::hayro_interpret::InterpreterSettings;
+use hayro::hayro_interpret::font::{Glyph, GlyphRun};
+use hayro::hayro_interpret::hayro_cmap::BfString;
+use hayro::hayro_interpret::util::TransformExt;
+use hayro::hayro_interpret::{
+    BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps,
+    InterpreterCache, InterpreterSettings, SoftMask, interpret_page,
+};
 use hayro::hayro_syntax::{LoadPdfError, Pdf};
+use hayro::kurbo::{BezPath, Point, Rect};
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{PixmapSettings, RenderCache, RenderSettings, render};
 use image::RgbImage;
+
+use crate::pdf_text::{Letter, PageText};
 
 /// Largest PDF that is opened.
 const MAX_PDF_BYTES: u64 = 300 * 1024 * 1024;
@@ -56,7 +65,8 @@ impl PdfDocument {
         Self::from_bytes(bytes, name)
     }
 
-    fn from_bytes(bytes: Vec<u8>, file_name: String) -> Result<Self, String> {
+    /// Opens a PDF that is already in memory.
+    pub fn from_bytes(bytes: Vec<u8>, file_name: String) -> Result<Self, String> {
         let pdf = catch_unwind(|| Pdf::new(bytes)).unwrap_or(Err(LoadPdfError::Invalid));
         match pdf {
             Ok(pdf) if pdf.pages().is_empty() => Err(format!("\"{file_name}\" has no pages.")),
@@ -113,6 +123,89 @@ impl PdfDocument {
         let rgb = pixmap.data().iter().flat_map(|p| [p.r, p.g, p.b]).collect();
         RgbImage::from_raw(width, height, rgb).ok_or_else(failed)
     }
+
+    /// The letters on every page, with their positions. `Err` is a
+    /// user-facing message.
+    pub fn letters(&self) -> Result<Vec<PageText>, String> {
+        let cache = InterpreterCache::new();
+        let pages = self.pdf.pages().iter().enumerate();
+        pages
+            .map(|(index, page)| {
+                catch_unwind(AssertUnwindSafe(|| {
+                    let (width, height) = page.render_dimensions();
+                    let mut context = Context::new(
+                        page.initial_transform(true).to_kurbo(),
+                        Rect::new(0.0, 0.0, f64::from(width), f64::from(height)),
+                        &cache,
+                        page.xref(),
+                        InterpreterSettings::default(),
+                    );
+                    let mut reader = LetterReader::default();
+                    interpret_page(page, &mut context, &mut reader);
+                    PageText {
+                        width: f64::from(width),
+                        letters: reader.letters,
+                    }
+                }))
+                .map_err(|_| format!("The text on page {} could not be read.", index + 1))
+            })
+            .collect()
+    }
+}
+
+/// Collects the letters of a page instead of drawing them.
+#[derive(Default)]
+struct LetterReader {
+    letters: Vec<Letter>,
+}
+
+impl<'a> Device<'a> for LetterReader {
+    fn draw_glyph_run(&mut self, run: &GlyphRun<'_, 'a>, props: DrawProps<'a>, _: &DrawMode) {
+        for glyph in run.glyphs() {
+            let text = match glyph.as_unicode() {
+                Some(BfString::Char(c)) => c.to_string(),
+                Some(BfString::String(s)) => s,
+                None => char::REPLACEMENT_CHARACTER.to_string(),
+            };
+            let advance = match &**glyph {
+                Glyph::Outline(g) => g.advance_width(),
+                Glyph::Type3(g) => g.advance_width(),
+            };
+            // Glyphs are 1000 units high; their advance is in those units.
+            let transform = props.transform * glyph.transform();
+            let start = transform * Point::ORIGIN;
+            let end = transform * Point::new(f64::from(advance.unwrap_or(500.0)), 0.0);
+            let top = transform * Point::new(0.0, 1000.0);
+            let letter = Letter {
+                text,
+                x: start.x,
+                y: start.y,
+                width: end.x - start.x,
+                size: start.distance(top),
+            };
+            if [letter.x, letter.y, letter.width, letter.size]
+                .iter()
+                .all(|v| v.is_finite())
+            {
+                self.letters.push(letter);
+            }
+        }
+    }
+
+    fn draw_path(&mut self, _: &BezPath, _: DrawProps<'a>, _: &DrawMode) {}
+    fn push_clip_path(&mut self, _: &ClipPath) {}
+    fn push_transparency_group(
+        &mut self,
+        _: f32,
+        _: Option<SoftMask<'a>>,
+        _: BlendMode,
+        _: bool,
+        _: bool,
+    ) {
+    }
+    fn draw_image(&mut self, _: Image<'a, '_>, _: ImageDrawProps<'a>) {}
+    fn pop_clip(&mut self) {}
+    fn pop_transparency_group(&mut self) {}
 }
 
 /// A small PDF for tests: pages of 200 × 100 points. Page `n` (from 0) has
@@ -138,6 +231,50 @@ pub(crate) fn test_pdf(pages: usize) -> Vec<u8> {
             drawing.len()
         ));
     }
+    write_pdf(&objects)
+}
+
+/// A PDF for tests with one page per text, set in 10 point Courier (6 points
+/// per letter, 12 per line) from a 50 point margin on pages 595 points wide.
+#[cfg(test)]
+pub(crate) fn text_pdf(pages: &[&str]) -> Vec<u8> {
+    let kids: Vec<String> = (0..pages.len())
+        .map(|n| format!("{} 0 R", 4 + 2 * n))
+        .collect();
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        format!(
+            "<< /Type /Pages /Count {} /Kids [{}] >>",
+            pages.len(),
+            kids.join(" ")
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>".to_string(),
+    ];
+    for (n, text) in pages.iter().enumerate() {
+        objects.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources \
+             << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>",
+            5 + 2 * n
+        ));
+        let mut content = "BT /F1 10 Tf 12 TL 50 780 Td".to_string();
+        for line in text.lines() {
+            let line = line
+                .replace('\\', "\\\\")
+                .replace('(', "\\(")
+                .replace(')', "\\)");
+            content.push_str(&format!("\n({line}) Tj T*"));
+        }
+        content.push_str("\nET");
+        objects.push(format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        ));
+    }
+    write_pdf(&objects)
+}
+
+#[cfg(test)]
+fn write_pdf(objects: &[String]) -> Vec<u8> {
     let mut out = "%PDF-1.4\n".to_string();
     let mut offsets = Vec::new();
     for (i, object) in objects.iter().enumerate() {
@@ -202,6 +339,7 @@ mod tests {
             for bytes in [good[..cut].to_vec(), bytes] {
                 if let Ok(doc) = PdfDocument::from_bytes(bytes, "x".into()) {
                     let _ = doc.render_page(0);
+                    let _ = doc.letters();
                 }
             }
         }

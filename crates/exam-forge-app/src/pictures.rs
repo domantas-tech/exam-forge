@@ -133,6 +133,11 @@ fn encode(picture: &RgbImage, path: &str) -> Result<Vec<u8>, String> {
         .map_err(|err| format!("The picture could not be saved: {err}"))
 }
 
+/// Is this a PNG or JPEG picture that can be shown?
+pub fn is_readable(bytes: &[u8]) -> bool {
+    image::load_from_memory(bytes).is_ok()
+}
+
 /// Decodes a stored picture, shrunk if needed so that no side is longer than
 /// `max_side`. `None` when the data is damaged.
 pub fn decode(bytes: &[u8], max_side: u32) -> Option<RgbImage> {
