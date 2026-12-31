@@ -10,7 +10,11 @@
 //! listed first. Built-in exams cannot be deleted; built-in rows that no
 //! longer ship with the app are removed when the library is opened.
 //!
+//! Finished attempts are stored by the [`attempts`] submodule.
+//!
 //! This module has no GUI dependencies and is unit-tested directly.
+
+pub mod attempts;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -40,7 +44,7 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const BUILTIN_FLAG_SQL: &str = "(builtin IS NOT 0)";
 
 /// Current database schema version, stored in `PRAGMA user_version`.
-const SCHEMA_VERSION: i32 = 3;
+const SCHEMA_VERSION: i32 = 4;
 
 /// File name of the library database inside the data folder.
 const DB_FILE_NAME: &str = "library.sqlite3";
@@ -90,6 +94,8 @@ pub struct ListResult {
 pub struct StoredExam {
     pub summary: ExamSummary,
     pub exam: eff::Exam,
+    /// The EFF text `exam` was parsed from.
+    pub text: String,
 }
 
 /// What the user did with one question on the compare screen.
@@ -373,7 +379,11 @@ impl Library {
             id: Some(id),
             message: errors.join("; "),
         })?;
-        Ok(StoredExam { summary, exam })
+        Ok(StoredExam {
+            summary,
+            exam,
+            text,
+        })
     }
 
     /// Validates EFF text and adds it to the library. Errors reject the
@@ -425,6 +435,7 @@ impl Library {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM pictures WHERE exam_id = ?1", params![id])?;
         tx.execute("DELETE FROM reviews WHERE exam_id = ?1", params![id])?;
+        attempts::delete_all(&tx, id)?;
         tx.execute("DELETE FROM exams WHERE id = ?1", params![id])?;
         tx.commit()?;
         Ok(())
@@ -625,6 +636,36 @@ impl Library {
                 );",
             )?;
         }
+        if version < 4 {
+            // Finished attempts, with the exam text they were taken with.
+            tx.execute_batch(
+                "CREATE TABLE attempt_texts (
+                    id INTEGER PRIMARY KEY,
+                    exam_id INTEGER NOT NULL REFERENCES exams (id) ON DELETE CASCADE,
+                    eff_text TEXT NOT NULL
+                );
+                CREATE TABLE attempts (
+                    id INTEGER PRIMARY KEY,
+                    exam_id INTEGER NOT NULL REFERENCES exams (id) ON DELETE CASCADE,
+                    text_id INTEGER NOT NULL REFERENCES attempt_texts (id),
+                    finished_at INTEGER NOT NULL,
+                    mode TEXT NOT NULL,
+                    earned_points INTEGER NOT NULL,
+                    total_points INTEGER NOT NULL,
+                    passed INTEGER,
+                    seconds_used INTEGER
+                );
+                CREATE INDEX attempts_by_exam ON attempts (exam_id, finished_at);
+                CREATE TABLE attempt_answers (
+                    attempt_id INTEGER NOT NULL REFERENCES attempts (id) ON DELETE CASCADE,
+                    position INTEGER NOT NULL,
+                    question_id TEXT NOT NULL,
+                    picked TEXT NOT NULL,
+                    result TEXT NOT NULL,
+                    PRIMARY KEY (attempt_id, position)
+                );",
+            )?;
+        }
         tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
         tx.commit()?;
         Ok(())
@@ -689,6 +730,7 @@ impl Library {
             "DELETE FROM pictures WHERE exam_id NOT IN (SELECT id FROM exams);
              DELETE FROM reviews WHERE exam_id NOT IN (SELECT id FROM exams);",
         )?;
+        attempts::remove_orphans(&tx)?;
         tx.commit()?;
         Ok(())
     }
@@ -873,24 +915,89 @@ mod tests {
         assert!(matches!(lib.text(999), Err(LibraryError::NotFound(999))));
     }
 
+    /// The schema exactly as older app versions created it, step by step.
+    /// Released versions wrote these, so never change them.
+    const OLD_SCHEMAS: [&str; 3] = [
+        "CREATE TABLE exams (id INTEGER PRIMARY KEY, builtin_key TEXT UNIQUE,
+             title TEXT NOT NULL, source TEXT, description TEXT,
+             question_count INTEGER NOT NULL, time_limit_minutes INTEGER,
+             pass_percent INTEGER, builtin INTEGER NOT NULL DEFAULT 0,
+             eff_text TEXT NOT NULL, added_at INTEGER NOT NULL);",
+        "CREATE TABLE pictures (
+             exam_id INTEGER NOT NULL REFERENCES exams (id) ON DELETE CASCADE,
+             path TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY (exam_id, path));
+         INSERT INTO pictures VALUES (7, 'images/a.png', x'01');",
+        "CREATE TABLE reviews (
+             exam_id INTEGER NOT NULL REFERENCES exams (id) ON DELETE CASCADE,
+             question_id TEXT NOT NULL, checked INTEGER NOT NULL DEFAULT 0,
+             pdf_name TEXT, page INTEGER, PRIMARY KEY (exam_id, question_id));
+         INSERT INTO reviews VALUES (7, '1', 1, 'exam.pdf', 3);",
+    ];
+
     #[test]
-    fn version_1_library_is_upgraded_and_keeps_its_exams() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("library.sqlite3");
-        let id = {
+    fn every_older_version_is_upgraded_and_keeps_its_data() {
+        use crate::practice::QuestionResult;
+        use attempts::{AttemptAnswer, AttemptMode, NewAttempt};
+
+        assert_eq!(
+            OLD_SCHEMAS.len() + 1,
+            usize::try_from(SCHEMA_VERSION).unwrap(),
+            "add the schema of the version before this one"
+        );
+        for version in 1..=OLD_SCHEMAS.len() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("library.sqlite3");
+            {
+                let conn = Connection::open(&path).unwrap();
+                for (step, sql) in OLD_SCHEMAS[..version].iter().enumerate() {
+                    conn.execute_batch(sql).unwrap();
+                    if step == 0 {
+                        conn.execute(
+                            "INSERT INTO exams (id, title, question_count, eff_text, added_at) \
+                             VALUES (7, 'Minimal exam', 1, ?1, 12)",
+                            params![VALID_MINIMAL],
+                        )
+                        .unwrap();
+                    }
+                }
+                conn.execute_batch(&format!("PRAGMA user_version = {version};"))
+                    .unwrap();
+            }
+
             let mut lib = Library::open(&path).unwrap();
-            let id = lib.insert(VALID_MINIMAL).unwrap();
-            // Back to what version 1 looked like.
-            lib.conn
-                .execute_batch("DROP TABLE pictures; DROP TABLE reviews; PRAGMA user_version = 1;")
-                .unwrap();
-            id
-        };
-        let mut lib = Library::open(&path).unwrap();
-        assert_eq!(lib.user_version().unwrap(), SCHEMA_VERSION);
-        assert_eq!(lib.get(id).unwrap().summary.title, "Minimal exam");
-        lib.set_picture(id, "images/a.png", b"1").unwrap();
-        assert_eq!(lib.pictures(id).unwrap().len(), 1);
+            assert_eq!(lib.user_version().unwrap(), SCHEMA_VERSION);
+            let stored = lib.get(7).unwrap();
+            assert_eq!(stored.summary.title, "Minimal exam");
+            assert_eq!(stored.summary.added_at, 12);
+            assert_eq!(stored.text, VALID_MINIMAL);
+            let pictures = lib.pictures(7).unwrap();
+            assert_eq!(pictures.len(), usize::from(version >= 2), "{version}");
+            let reviews = lib.reviews(7).unwrap();
+            assert_eq!(reviews.len(), usize::from(version >= 3), "{version}");
+            if let Some(review) = reviews.get("1") {
+                assert!(review.checked);
+                assert_eq!(review.page, Some(("exam.pdf".to_string(), 3)));
+            }
+
+            lib.set_picture(7, "images/b.png", b"1").unwrap();
+            assert!(lib.attempts(7).unwrap().is_empty());
+            let attempt = NewAttempt {
+                mode: AttemptMode::Practice,
+                earned_points: 1,
+                total_points: 1,
+                passed: None,
+                seconds_used: None,
+                answers: vec![AttemptAnswer {
+                    question_id: "1".to_string(),
+                    picked: vec!['a'],
+                    result: QuestionResult::Correct,
+                }],
+            };
+            lib.add_attempt(7, VALID_MINIMAL, &attempt).unwrap();
+            drop(lib);
+            let lib = Library::open(&path).unwrap();
+            assert_eq!(lib.attempts(7).unwrap().len(), 1);
+        }
     }
 
     #[test]

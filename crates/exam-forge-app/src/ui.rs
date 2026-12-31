@@ -1,20 +1,29 @@
 //! egui/eframe rendering of the app state.
 //!
 //! This layer only draws and forwards clicks: navigation lives in
-//! [`crate::state`], storage in [`crate::library`] and practice logic in
-//! [`crate::practice`].
+//! [`crate::state`], storage in [`crate::library`] and the logic of practice
+//! and exams in [`crate::practice`] and [`crate::exam_mode`].
 
 mod compare;
 mod content;
+mod exam;
+mod history;
 mod import;
 mod pictures;
+mod question;
+mod review;
 mod viewer;
+
+use std::collections::HashMap;
+use std::time::Instant;
 
 use eframe::egui::{self, Color32, RichText};
 
+use crate::exam_mode::ExamSession;
 use crate::import::ImportState;
+use crate::library::attempts::AttemptSummary;
 use crate::library::{DamagedExam, ExamId, ExamSummary, Library, StoredExam};
-use crate::practice::{self, PracticeSession, QuestionResult, Tally};
+use crate::practice::{self, PracticeSession, Tally};
 use crate::state::{APP_NAME, APP_TAGLINE, APP_VERSION, AppState, NavItem, PendingLeave, Screen};
 
 /// Width of the side menu, including margins.
@@ -45,8 +54,12 @@ pub struct ExamForgeApp {
     exams: Vec<ExamSummary>,
     /// Library rows that could not be read.
     damaged: Vec<DamagedExam>,
+    /// The latest attempt of each exam that has one.
+    latest: HashMap<ExamId, AttemptSummary>,
     /// The exam shown on the detail screen and used for practice.
     opened: Option<StoredExam>,
+    /// The attempts of the opened exam.
+    history: history::History,
     /// An exam waiting for the user to confirm deletion.
     pending_delete: Option<ExamId>,
     /// A one-line message shown above the library list.
@@ -62,6 +75,9 @@ pub struct ExamForgeApp {
     viewer: viewer::PdfViewer,
     /// "Open file" was clicked; the dialog opens after this frame is drawn.
     choose_file: bool,
+    /// Counts the attempts shown, so that new results start at the top while
+    /// going back to the same results keeps the scroll position.
+    attempts_shown: u64,
 }
 
 impl ExamForgeApp {
@@ -79,7 +95,9 @@ impl ExamForgeApp {
             library,
             exams: Vec::new(),
             damaged: Vec::new(),
+            latest: HashMap::new(),
             opened: None,
+            history: history::History::default(),
             pending_delete: None,
             status: None,
             import: ImportState::default(),
@@ -88,6 +106,7 @@ impl ExamForgeApp {
             compare: compare::CompareState::default(),
             viewer: viewer::PdfViewer::default(),
             choose_file: false,
+            attempts_shown: 0,
         };
         if app.library.is_err() {
             app.state.storage_failed();
@@ -111,17 +130,34 @@ impl ExamForgeApp {
                     self.status = Some(err.to_string());
                 }
             }
+            match library.latest_attempts() {
+                Ok(latest) => self.latest = latest,
+                Err(err) => {
+                    self.latest.clear();
+                    self.status = Some(err.to_string());
+                }
+            }
         }
     }
 
     /// Applies a navigation change. When the screen changes, the status
     /// line and any pending delete belong to the old screen and are cleared.
+    /// Finishing a session saves it.
     fn update_state(&mut self, change: impl FnOnce(&mut AppState)) {
         let before = self.state.screen();
         change(&mut self.state);
         if self.state.screen() != before {
             self.status = None;
             self.pending_delete = None;
+            self.history.pending = None;
+            // Only the way from the questions to the results ends an
+            // attempt; coming back to the results does not.
+            if matches!(before, Screen::Practice | Screen::Exam) {
+                self.save_attempt();
+            }
+            if self.state.screen() == Screen::Results && before != Screen::Review {
+                self.attempts_shown += 1;
+            }
         }
     }
 
@@ -207,6 +243,12 @@ impl ExamForgeApp {
                     exam.time_limit_minutes,
                     exam.pass_percent,
                 ));
+                if let Some(latest) = self.latest.get(&exam.id) {
+                    ui.label(format!(
+                        "Latest result: {}",
+                        crate::history::attempt_line(latest)
+                    ));
+                }
                 if let Some(source) = exam.source.as_deref().and_then(|s| s.lines().next()) {
                     ui.add(egui::Label::new(RichText::new(source).weak()).wrap());
                 }
@@ -293,6 +335,7 @@ impl ExamForgeApp {
                 self.pictures = pictures::Pictures::new(&stored.exam, pictures);
                 self.compare = compare::CompareState::new(&stored.exam, reviews);
                 self.opened = Some(stored);
+                self.load_history(id);
                 true
             }
             Err(err) => {
@@ -357,21 +400,45 @@ impl ExamForgeApp {
         }
 
         ui.add_space(16.0);
-        if ui
-            .add(egui::Button::new(
-                RichText::new("Start practice").size(16.0),
-            ))
-            .on_hover_text("Answer one question at a time and check each answer right away.")
-            .clicked()
-        {
+        let (practise, take_exam) = ui
+            .horizontal(|ui| {
+                let practise = ui
+                    .button(RichText::new("Start practice").size(16.0))
+                    .on_hover_text(
+                        "Answer one question at a time and check each answer right away.",
+                    )
+                    .clicked();
+                let take_exam = ui
+                    .button(RichText::new("Start exam").size(16.0))
+                    .on_hover_text(
+                        "Like the real exam: only the first section, with its time limit, and \
+                         no feedback until the end.",
+                    )
+                    .clicked();
+                (practise, take_exam)
+            })
+            .inner;
+        if practise {
             match PracticeSession::new(id, exam) {
                 Some(session) => self.update_state(|state| state.start_practice(session)),
                 None => self.status = Some("This exam has no questions.".to_string()),
+            }
+        } else if take_exam {
+            match ExamSession::new(id, exam, Instant::now()) {
+                Some(session) => self.update_state(|state| state.start_exam(session)),
+                None => {
+                    self.status = Some(
+                        "The first section is the real exam, but it has no questions here. You \
+                         can still practise."
+                            .to_string(),
+                    );
+                }
             }
         }
         if let Some(status) = &self.status {
             ui.colored_label(ui.visuals().warn_fg_color, status);
         }
+        self.history_ui(ui, id);
         self.compare_entry_ui(ui, id);
         self.pictures_ui(ui, id);
     }
@@ -397,26 +464,20 @@ impl ExamForgeApp {
                      points."
                         .to_string()
                 }
+                // Only an exam asks these.
+                PendingLeave::FinishExam | PendingLeave::CloseApp => return,
             };
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.add(egui::Label::new(RichText::new(question).strong()).wrap());
-                ui.horizontal(|ui| {
-                    if ui.button("Yes").clicked() {
-                        action = Some(PracticeAction::ConfirmLeave);
-                    }
-                    if ui.button("Cancel").clicked() {
-                        action = Some(PracticeAction::CancelLeave);
-                    }
-                });
-            });
+            match confirm_ui(ui, &question) {
+                Some(true) => action = Some(PracticeAction::ConfirmLeave),
+                Some(false) => action = Some(PracticeAction::CancelLeave),
+                None => {}
+            }
             ui.add_space(8.0);
         }
         let index = session.current_index();
         let total = session.len();
         let question = session.current_question();
         let checked = session.is_checked();
-        let multi = question.select_count() > 1;
 
         ui.horizontal(|ui| {
             ui.label(RichText::new(session.title()).weak());
@@ -426,57 +487,14 @@ impl ExamForgeApp {
         ui.add(egui::ProgressBar::new(progress).desired_height(6.0));
         ui.add_space(8.0);
 
-        let mut meta = format!("Question {}", question.id);
-        if let Some(lo) = &question.lo {
-            meta.push_str(&format!(" · {lo}"));
-        }
-        if let Some(k) = &question.k_level {
-            meta.push_str(&format!(" · {k}"));
-        }
-        if question.points != 1 {
-            meta.push_str(&format!(" · {} points", question.points));
-        }
-        ui.label(RichText::new(meta).weak());
-        ui.add_space(4.0);
+        question::stem(ui, question, &self.pictures);
 
-        content::content(ui, &question.stem, &self.pictures);
-        ui.add_space(8.0);
-        ui.label(RichText::new(practice::select_hint(question.select_count())).italics());
-        ui.add_space(4.0);
-
-        let good = good_color(ui);
-        let bad = ui.visuals().error_fg_color;
         // While a leave/end confirmation is open, the question cannot be
         // changed: answer it with Yes or Cancel first.
         let leaving = self.state.pending_leave().is_some();
         ui.add_enabled_ui(!leaving, |ui| {
-            for option in &question.options {
-                let selected = session.selection().contains(&option.letter);
-                let is_answer = question.answer.contains(&option.letter);
-                let color = match (checked, is_answer, selected) {
-                    (true, true, _) => Some(good),
-                    (true, false, true) => Some(bad),
-                    _ => None,
-                };
-                let prefix = format!("{}) ", option.letter);
-                let job = content::spans_job(ui, Some(&prefix), &option.text, color);
-                let row = ui.horizontal(|ui| {
-                    let indicator = if multi {
-                        let mut value = selected;
-                        ui.add_enabled(!checked, egui::Checkbox::without_text(&mut value))
-                    } else {
-                        ui.add_enabled(!checked, egui::RadioButton::new(selected, ""))
-                    };
-                    let label = ui.add(egui::Label::new(job).wrap().sense(if checked {
-                        egui::Sense::hover()
-                    } else {
-                        egui::Sense::click()
-                    }));
-                    indicator.clicked() || label.clicked()
-                });
-                if row.inner {
-                    action = Some(PracticeAction::Toggle(option.letter));
-                }
+            if let Some(letter) = question::options(ui, question, session.selection(), checked) {
+                action = Some(PracticeAction::Toggle(letter));
             }
 
             ui.add_space(12.0);
@@ -514,23 +532,10 @@ impl ExamForgeApp {
 
         if checked {
             ui.add_space(12.0);
-            let correct = session.is_correct(index);
-            let answer: Vec<String> = question.answer.iter().map(char::to_string).collect();
-            let verdict = if correct {
-                RichText::new("Correct").color(good)
-            } else {
-                RichText::new(format!("Incorrect — answer: {}", answer.join(", "))).color(bad)
-            };
-            ui.label(verdict.strong().size(16.0));
-            if let Some(explanation) = &question.explanation {
-                ui.add_space(8.0);
-                egui::Frame::group(ui.style()).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(RichText::new("Explanation").strong());
-                    ui.add_space(4.0);
-                    content::explanation(ui, explanation, &self.pictures);
-                });
+            if let Some(result) = session.result(index) {
+                question::verdict(ui, question, result);
             }
+            question::explanation(ui, question, &self.pictures);
         }
 
         let Some(action) = action else {
@@ -539,7 +544,9 @@ impl ExamForgeApp {
         match action {
             PracticeAction::Finish => self.update_state(AppState::finish_practice),
             PracticeAction::EndNow => self.update_state(AppState::request_end_practice),
-            PracticeAction::ConfirmLeave => self.update_state(AppState::confirm_leave),
+            PracticeAction::ConfirmLeave => {
+                self.update_state(|state| state.confirm_leave(Instant::now()));
+            }
             PracticeAction::CancelLeave => self.update_state(AppState::cancel_leave),
             PracticeAction::Toggle(letter) => {
                 if let Some(session) = self.state.practice_mut() {
@@ -565,20 +572,29 @@ impl ExamForgeApp {
     }
 
     fn results_ui(&mut self, ui: &mut egui::Ui) {
-        let Some(session) = self.state.practice() else {
+        let Some(review) = self.state.review() else {
             ui.label("There are no results to show.");
             if ui.button("‹ Library").clicked() {
                 self.update_state(AppState::back_to_library);
             }
             return;
         };
-        let score = session.score();
+        let attempt = review.attempt();
+        let score = &attempt.score;
         let good = good_color(ui);
         let bad = ui.visuals().error_fg_color;
 
         ui.heading("Results");
-        ui.label(RichText::new(session.title()).weak());
+        ui.label(RichText::new(&attempt.title).weak());
         ui.add_space(8.0);
+        if let Some(status) = &self.status {
+            let text = RichText::new(status).color(ui.visuals().warn_fg_color);
+            ui.add(egui::Label::new(text).wrap());
+            ui.add_space(8.0);
+        }
+        for note in &attempt.notes {
+            ui.label(note);
+        }
 
         // The pass mark applies to the first section only (TEMPLATE_SPEC
         // §3.3), so the verdict sits next to that section's score.
@@ -593,7 +609,7 @@ impl ExamForgeApp {
             main_text = main_text.color(color);
         }
         ui.add(egui::Label::new(main_text).wrap());
-        match (score.passed, session.pass_percent()) {
+        match (score.passed, attempt.pass_percent) {
             (Some(_), Some(pass)) => {
                 ui.weak(format!(
                     "Pass mark {pass}%, applied to \"{}\" only.",
@@ -621,42 +637,34 @@ impl ExamForgeApp {
         ));
 
         ui.add_space(12.0);
-        let with_sections = session.section_count() > 1;
-        egui::Grid::new("results")
-            .striped(true)
-            .num_columns(if with_sections { 3 } else { 2 })
-            .show(ui, |ui| {
-                for (i, result) in session.results().into_iter().enumerate() {
-                    let id = session.question(i).map_or("?", |q| q.id.as_str());
-                    let (color, text) = match result {
-                        QuestionResult::Correct => (good, "Correct"),
-                        QuestionResult::Incorrect => (bad, "Incorrect"),
-                        QuestionResult::Unanswered => {
-                            (ui.visuals().weak_text_color(), "Not answered")
-                        }
-                    };
-                    ui.label(format!("Question {id}"));
-                    if with_sections {
-                        ui.weak(session.section_title_of(i).unwrap_or_default());
-                    }
-                    ui.label(RichText::new(text).color(color));
-                    ui.end_row();
-                }
-            });
+        let action = review::question_list(ui, review);
 
         ui.add_space(16.0);
         let mut back = false;
+        let mut back_to_exam = None;
         let mut retry = false;
         ui.horizontal(|ui| {
             back = ui.button("‹ Back to library").clicked();
-            retry = ui.button("Retry").clicked();
+            if let Some(opened) = &self.opened {
+                let clicked = ui.button("‹ Back to exam").clicked();
+                back_to_exam = clicked.then_some(opened.summary.id);
+            }
+            // An attempt can be shown without a session to start again.
+            let session = self.state.practice().is_some() || self.state.exam().is_some();
+            retry = session && ui.button("Retry").clicked();
         });
         if back {
             self.update_state(AppState::back_to_library);
+        } else if let Some(id) = back_to_exam {
+            self.update_state(|state| state.open_exam(id));
         } else if retry {
             self.update_state(|state| {
-                state.restart_practice();
+                if !state.restart_practice() {
+                    state.restart_exam(Instant::now());
+                }
             });
+        } else if let Some(action) = action {
+            self.apply_review(action);
         }
     }
 
@@ -689,6 +697,19 @@ impl ExamForgeApp {
 
 impl eframe::App for ExamForgeApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.guard_close(ui.ctx());
+        self.screen_ui(ui);
+        self.handle_import_files(ui.ctx(), frame);
+        self.handle_pdf_dialog(ui.ctx(), frame);
+    }
+}
+
+impl ExamForgeApp {
+    /// Draws the side menu and the current screen.
+    fn screen_ui(&mut self, ui: &mut egui::Ui) {
+        let now = Instant::now();
+        self.update_state(|state| state.tick(now));
+
         // The compare screen needs the width for two columns; it has its own
         // way back.
         let compare = match self.state.screen() {
@@ -712,7 +733,13 @@ impl eframe::App for ExamForgeApp {
                 self.crop_ui(ui, id);
                 return;
             }
+            if self.state.screen() == Screen::Exam {
+                // Has its own scroll area, so the time stays in view.
+                self.exam_ui(ui, now);
+                return;
+            }
             egui::ScrollArea::vertical()
+                .id_salt(self.scroll_key())
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.set_max_width(CONTENT_MAX_WIDTH);
@@ -721,7 +748,8 @@ impl eframe::App for ExamForgeApp {
                         Screen::ExamDetail(id) => self.exam_detail_ui(ui, id),
                         Screen::Practice => self.practice_ui(ui),
                         Screen::Results => self.results_ui(ui),
-                        Screen::CropPicture(_) | Screen::Compare(_) => {}
+                        Screen::Review => self.review_ui(ui),
+                        Screen::CropPicture(_) | Screen::Compare(_) | Screen::Exam => {}
                         Screen::Import => self.import_ui(ui),
                         Screen::Settings => self.settings_ui(ui),
                         Screen::About => about_ui(ui),
@@ -732,10 +760,39 @@ impl eframe::App for ExamForgeApp {
                     }
                 });
         });
-
-        self.handle_import_files(ui.ctx(), frame);
-        self.handle_pdf_dialog(ui.ctx(), frame);
     }
+
+    /// Screens with the same key share their scroll position. Each reviewed
+    /// question has its own, so it opens at the top and the results stay
+    /// where they were.
+    fn scroll_key(&self) -> (u64, Option<usize>) {
+        match self.state.screen() {
+            Screen::Results => (self.attempts_shown, None),
+            Screen::Review => (
+                self.attempts_shown,
+                self.state.review().map(|r| r.current_index()),
+            ),
+            _ => (0, None),
+        }
+    }
+}
+
+/// A question with "Yes" and "Cancel". Returns which one was clicked.
+fn confirm_ui(ui: &mut egui::Ui, question: &str) -> Option<bool> {
+    let mut answer = None;
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.add(egui::Label::new(RichText::new(question).strong()).wrap());
+        ui.horizontal(|ui| {
+            if ui.button("Yes").clicked() {
+                answer = Some(true);
+            }
+            if ui.button("Cancel").clicked() {
+                answer = Some(false);
+            }
+        });
+    });
+    answer
 }
 
 fn about_ui(ui: &mut egui::Ui) {
@@ -944,13 +1001,20 @@ mod tests {
     /// or system fonts.
     #[test]
     fn ui_symbols_are_in_default_fonts() {
-        const SOURCES: [(&str, &str); 12] = [
+        const SOURCES: [(&str, &str); 19] = [
             ("ui.rs", include_str!("ui.rs")),
+            ("ui/history.rs", include_str!("ui/history.rs")),
+            ("history.rs", include_str!("history.rs")),
             ("ui/content.rs", include_str!("ui/content.rs")),
+            ("ui/exam.rs", include_str!("ui/exam.rs")),
+            ("exam_mode.rs", include_str!("exam_mode.rs")),
             ("ui/import.rs", include_str!("ui/import.rs")),
             ("ui/pictures.rs", include_str!("ui/pictures.rs")),
             ("ui/compare.rs", include_str!("ui/compare.rs")),
             ("ui/viewer.rs", include_str!("ui/viewer.rs")),
+            ("ui/question.rs", include_str!("ui/question.rs")),
+            ("ui/review.rs", include_str!("ui/review.rs")),
+            ("review.rs", include_str!("review.rs")),
             ("pdf_text.rs", include_str!("pdf_text.rs")),
             ("compare.rs", include_str!("compare.rs")),
             ("pictures.rs", include_str!("pictures.rs")),

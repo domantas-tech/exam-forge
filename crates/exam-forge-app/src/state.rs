@@ -1,8 +1,12 @@
 //! GUI-independent app state: which screen is shown, which side-menu entry
-//! is active, and the running practice session.
+//! is active, and the running practice session or exam.
 
+use std::time::Instant;
+
+use crate::exam_mode::ExamSession;
 use crate::library::ExamId;
 use crate::practice::PracticeSession;
+use crate::review::{Attempt, Review};
 
 /// Human-readable app name, used for the window title and headings.
 pub const APP_NAME: &str = "Exam Forge";
@@ -72,7 +76,7 @@ pub enum Screen {
     /// The list of exams in the library.
     #[default]
     Library,
-    /// Details of one exam, with "Start practice".
+    /// Details of one exam, with "Start practice" and "Start exam".
     ExamDetail(ExamId),
     /// Cropping one of an exam's pictures from a PDF.
     CropPicture(ExamId),
@@ -80,8 +84,12 @@ pub enum Screen {
     Compare(ExamId),
     /// A running practice session.
     Practice,
-    /// The score of the last practice session.
+    /// The score of a finished attempt.
     Results,
+    /// Looking back at one question of that attempt.
+    Review,
+    /// A running exam.
+    Exam,
     /// Adding an exam.
     Import,
     Settings,
@@ -90,7 +98,7 @@ pub enum Screen {
     StorageError,
 }
 
-/// A way of leaving a running practice session that waits for the user to
+/// A way of leaving a running practice session or exam that waits for the user to
 /// confirm it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PendingLeave {
@@ -98,6 +106,10 @@ pub enum PendingLeave {
     Navigate(NavItem),
     /// Stop before the last question and show the score.
     EndPractice,
+    /// Finish the exam before its time is up and show the score.
+    FinishExam,
+    /// Close the app during an exam.
+    CloseApp,
 }
 
 /// Navigation state of the app.
@@ -105,6 +117,10 @@ pub enum PendingLeave {
 pub struct AppState {
     screen: Screen,
     practice: Option<PracticeSession>,
+    /// The finished attempt on the results and review screens.
+    review: Option<Review>,
+    /// Never set together with `practice`.
+    exam: Option<ExamSession>,
     pending_leave: Option<PendingLeave>,
 }
 
@@ -123,6 +139,8 @@ impl AppState {
             | Screen::Compare(_)
             | Screen::Practice
             | Screen::Results
+            | Screen::Review
+            | Screen::Exam
             | Screen::StorageError => NavItem::Library,
             Screen::Import => NavItem::Import,
             Screen::Settings => NavItem::Settings,
@@ -130,15 +148,23 @@ impl AppState {
         }
     }
 
-    /// Shows `screen`, dropping any unconfirmed request to leave practice.
+    /// Shows `screen`, dropping any unconfirmed request to leave practice or
+    /// an exam.
     fn set_screen(&mut self, screen: Screen) {
         self.pending_leave = None;
         self.screen = screen;
     }
 
+    /// Forgets the running session and the attempt being looked at.
+    fn drop_sessions(&mut self) {
+        self.practice = None;
+        self.exam = None;
+        self.review = None;
+    }
+
     /// Opens a side-menu entry. Any practice session is dropped.
     pub fn navigate(&mut self, item: NavItem) {
-        self.practice = None;
+        self.drop_sessions();
         self.set_screen(item.screen());
     }
 
@@ -147,8 +173,14 @@ impl AppState {
     /// During practice, "Library" is already the active entry, so clicking
     /// it does nothing. Another entry asks for confirmation first when the
     /// session has answers that would be lost; without answers it opens
-    /// right away. On every other screen the entry opens right away.
+    /// right away. During an exam every entry, "Library" too, asks first,
+    /// because leaving also loses the time already used. On every other
+    /// screen the entry opens right away.
     pub fn request_navigate(&mut self, item: NavItem) {
+        if self.exam_running() {
+            self.pending_leave = Some(PendingLeave::Navigate(item));
+            return;
+        }
         if self.screen != Screen::Practice {
             self.navigate(item);
             return;
@@ -175,45 +207,49 @@ impl AppState {
         }
     }
 
-    /// The request to leave practice that waits for confirmation, if any.
+    /// The request to leave practice or an exam that waits for confirmation, if any.
     pub fn pending_leave(&self) -> Option<PendingLeave> {
         self.pending_leave
     }
 
-    /// Carries out the pending request to leave practice.
-    pub fn confirm_leave(&mut self) {
+    /// Carries out the pending request to leave practice or an exam. For
+    /// [`PendingLeave::CloseApp`] the caller closes the window.
+    pub fn confirm_leave(&mut self, now: Instant) {
         match self.pending_leave.take() {
             Some(PendingLeave::Navigate(item)) => self.navigate(item),
             Some(PendingLeave::EndPractice) => self.finish_practice(),
+            Some(PendingLeave::FinishExam) => self.finish_exam(now),
+            Some(PendingLeave::CloseApp) => self.back_to_library(),
             None => {}
         }
     }
 
-    /// Stays in practice.
+    /// Stays in practice or in the exam.
     pub fn cancel_leave(&mut self) {
         self.pending_leave = None;
     }
 
     /// Shows the details of an exam. Any practice session is dropped.
     pub fn open_exam(&mut self, id: ExamId) {
-        self.practice = None;
+        self.drop_sessions();
         self.set_screen(Screen::ExamDetail(id));
     }
 
     /// Shows the crop tool for an exam's picture.
     pub fn open_crop(&mut self, id: ExamId) {
-        self.practice = None;
+        self.drop_sessions();
         self.set_screen(Screen::CropPicture(id));
     }
 
     /// Shows the compare screen of an exam.
     pub fn open_compare(&mut self, id: ExamId) {
-        self.practice = None;
+        self.drop_sessions();
         self.set_screen(Screen::Compare(id));
     }
 
     /// Starts a practice session.
     pub fn start_practice(&mut self, session: PracticeSession) {
+        self.drop_sessions();
         self.practice = Some(session);
         self.set_screen(Screen::Practice);
     }
@@ -226,6 +262,7 @@ impl AppState {
             return false;
         };
         session.restart();
+        self.review = None;
         self.set_screen(Screen::Practice);
         true
     }
@@ -242,20 +279,119 @@ impl AppState {
     /// Ends the practice session and shows its score. The session is kept
     /// for the results screen. Does nothing without a session.
     pub fn finish_practice(&mut self) {
-        if self.practice.is_some() {
+        if let Some(session) = &self.practice {
+            self.show_attempt(Attempt::from_session(session));
+        }
+    }
+
+    /// Shows the results of a finished attempt, however it was made.
+    pub fn show_attempt(&mut self, attempt: Attempt) {
+        self.review = Some(Review::new(attempt));
+        self.set_screen(Screen::Results);
+    }
+
+    /// The finished attempt on the results and review screens.
+    pub fn review(&self) -> Option<&Review> {
+        self.review.as_ref()
+    }
+
+    pub fn review_mut(&mut self) -> Option<&mut Review> {
+        self.review.as_mut()
+    }
+
+    /// Opens the review of the question at `index` of the finished attempt.
+    /// Does nothing if the results do not show that question.
+    pub fn open_review(&mut self, index: usize) {
+        if self.review.as_mut().is_some_and(|r| r.open(index)) {
+            self.set_screen(Screen::Review);
+        }
+    }
+
+    /// Returns from a question's review to the results.
+    pub fn back_to_results(&mut self) {
+        if self.review.is_some() {
             self.set_screen(Screen::Results);
+        }
+    }
+
+    /// Starts an exam.
+    pub fn start_exam(&mut self, exam: ExamSession) {
+        self.drop_sessions();
+        self.exam = Some(exam);
+        self.set_screen(Screen::Exam);
+    }
+
+    /// Takes the same exam again, with no answers and the full time.
+    pub fn restart_exam(&mut self, now: Instant) {
+        if let Some(exam) = self.exam.as_mut() {
+            exam.restart(now);
+            self.review = None;
+            self.set_screen(Screen::Exam);
+        }
+    }
+
+    /// The running (or just finished) exam.
+    pub fn exam(&self) -> Option<&ExamSession> {
+        self.exam.as_ref()
+    }
+
+    pub fn exam_mut(&mut self) -> Option<&mut ExamSession> {
+        self.exam.as_mut()
+    }
+
+    fn exam_running(&self) -> bool {
+        self.screen == Screen::Exam && self.exam.is_some()
+    }
+
+    /// The user clicked "Finish exam": ask for confirmation first.
+    pub fn request_finish_exam(&mut self) {
+        if self.exam_running() {
+            self.pending_leave = Some(PendingLeave::FinishExam);
+        }
+    }
+
+    /// The user is closing the window. Returns `true` if a running exam
+    /// needs confirmation first, so the window must stay open.
+    pub fn request_close(&mut self) -> bool {
+        let running = self.exam_running();
+        if running {
+            self.pending_leave = Some(PendingLeave::CloseApp);
+        }
+        running
+    }
+
+    /// Ends the exam and shows its score.
+    fn finish_exam(&mut self, now: Instant) {
+        if let Some(exam) = self.exam.as_mut() {
+            exam.finish(now);
+            let notes = exam.result_notes(now);
+            if let Some(session) = exam.finished() {
+                let attempt = Attempt {
+                    notes,
+                    ..Attempt::from_session(session)
+                };
+                self.show_attempt(attempt);
+            }
+        }
+    }
+
+    /// Ends the running exam if its time is up. Called before every frame,
+    /// so nothing can be answered after that.
+    pub fn tick(&mut self, now: Instant) {
+        if self.exam_running() && self.exam.as_ref().is_some_and(|e| e.time_is_up(now)) {
+            self.finish_exam(now);
         }
     }
 
     /// Returns to the library list, dropping any practice session.
     pub fn back_to_library(&mut self) {
-        self.practice = None;
+        self.drop_sessions();
         self.set_screen(Screen::Library);
     }
 
     /// Shows the storage error screen.
     pub fn storage_failed(&mut self) {
-        self.practice = None;
+        self.drop_sessions();
         self.set_screen(Screen::StorageError);
     }
 }
@@ -264,6 +400,7 @@ impl AppState {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+    use std::time::Duration;
 
     const CTFL: &str = include_str!("../../../docs/examples/istqb-ctfl-sample-a-excerpt.md");
 
@@ -370,6 +507,38 @@ mod tests {
     }
 
     #[test]
+    fn review_and_back_keeps_the_results() {
+        let mut state = AppState::default();
+        state.open_review(0);
+        state.back_to_results();
+        assert_eq!(state.screen(), Screen::Library, "nothing to review");
+
+        state.start_practice(session());
+        state.practice_mut().unwrap().toggle('b');
+        state.practice_mut().unwrap().check();
+        state.finish_practice();
+        let before = state.review().unwrap().attempt().clone();
+        state.review_mut().unwrap().set_only_missed(true);
+
+        state.open_review(0);
+        assert_eq!(state.screen(), Screen::Results, "hidden by the switch");
+        state.open_review(3);
+        assert_eq!(state.screen(), Screen::Review);
+        assert_eq!(state.active_nav(), NavItem::Library);
+        assert_eq!(state.review().unwrap().current_index(), 3);
+
+        state.back_to_results();
+        assert_eq!(state.screen(), Screen::Results);
+        assert!(state.practice().is_some(), "Retry still works");
+        let review = state.review().unwrap();
+        assert!(review.only_missed());
+        assert_eq!(*review.attempt(), before);
+
+        assert!(state.restart_practice());
+        assert!(state.review().is_none());
+    }
+
+    #[test]
     fn navigate_drops_session() {
         let mut state = AppState::default();
         state.start_practice(session());
@@ -459,7 +628,7 @@ mod tests {
         assert!(state.practice().is_some());
 
         state.request_navigate(NavItem::About);
-        state.confirm_leave();
+        state.confirm_leave(Instant::now());
         assert_eq!(state.screen(), Screen::About);
         assert_eq!(state.pending_leave(), None);
         assert!(state.practice().is_none());
@@ -479,13 +648,13 @@ mod tests {
         assert_eq!(state.screen(), Screen::Practice);
 
         state.request_end_practice();
-        state.confirm_leave();
+        state.confirm_leave(Instant::now());
         assert_eq!(state.screen(), Screen::Results);
         assert!(state.practice().is_some());
         assert_eq!(state.pending_leave(), None);
 
         // Nothing pending: confirming does nothing.
-        state.confirm_leave();
+        state.confirm_leave(Instant::now());
         assert_eq!(state.screen(), Screen::Results);
     }
 
@@ -506,6 +675,100 @@ mod tests {
         state.request_end_practice();
         state.finish_practice();
         assert_eq!(state.pending_leave(), None);
+    }
+
+    fn exam_session(now: Instant) -> ExamSession {
+        let exam = eff::parse_eff(CTFL).exam.unwrap();
+        ExamSession::new(7, &exam, now).unwrap()
+    }
+
+    #[test]
+    fn time_running_out_ends_the_exam_even_while_confirming() {
+        let start = Instant::now();
+        let mut state = AppState::default();
+        state.start_exam(exam_session(start));
+        assert_eq!(state.active_nav(), NavItem::Library);
+        state.exam_mut().unwrap().toggle('b');
+        state.request_navigate(NavItem::About);
+
+        state.tick(start + Duration::from_secs(60 * 60 - 1));
+        assert_eq!(state.screen(), Screen::Exam);
+        assert!(state.exam().unwrap().finished().is_none());
+
+        state.tick(start + Duration::from_secs(60 * 60));
+        assert_eq!(state.screen(), Screen::Results);
+        assert_eq!(state.active_nav(), NavItem::Library);
+        assert_eq!(state.pending_leave(), None);
+        let session = state.exam().unwrap().finished().unwrap();
+        assert_eq!(session.score().main.tally.earned_points, 1);
+
+        // Later frames leave the results alone.
+        state.tick(start + Duration::from_secs(9_000));
+        assert_eq!(state.screen(), Screen::Results);
+        state.request_navigate(NavItem::About);
+        assert_eq!(state.screen(), Screen::About);
+        assert!(state.exam().is_none());
+    }
+
+    #[test]
+    fn leaving_an_exam_always_asks_first() {
+        let now = Instant::now();
+        for item in NavItem::ALL {
+            let mut state = AppState::default();
+            state.start_exam(exam_session(now));
+            state.request_navigate(item);
+            assert_eq!(state.screen(), Screen::Exam);
+            assert_eq!(state.pending_leave(), Some(PendingLeave::Navigate(item)));
+            state.cancel_leave();
+            assert!(state.exam().is_some());
+
+            state.request_navigate(item);
+            state.confirm_leave(now);
+            assert_eq!(state.screen(), item.screen());
+            assert!(state.exam().is_none());
+        }
+    }
+
+    #[test]
+    fn closing_the_app_asks_only_during_an_exam() {
+        let now = Instant::now();
+        let mut state = AppState::default();
+        assert!(!state.request_close());
+        state.start_practice(session());
+        assert!(!state.request_close());
+
+        state.start_exam(exam_session(now));
+        assert!(state.practice().is_none());
+        assert!(state.request_close());
+        assert_eq!(state.pending_leave(), Some(PendingLeave::CloseApp));
+        state.confirm_leave(now);
+        assert!(!state.request_close());
+    }
+
+    #[test]
+    fn finish_exam_asks_first_and_can_be_retried() {
+        let now = Instant::now();
+        let mut state = AppState::default();
+        state.request_finish_exam();
+        assert_eq!(state.pending_leave(), None, "no exam running");
+
+        state.start_exam(exam_session(now));
+        state.request_finish_exam();
+        assert_eq!(state.pending_leave(), Some(PendingLeave::FinishExam));
+        assert_eq!(state.screen(), Screen::Exam);
+        state.confirm_leave(now + Duration::from_secs(5));
+        assert_eq!(state.screen(), Screen::Results);
+        assert_eq!(
+            state.exam().unwrap().elapsed(now + Duration::from_secs(50)),
+            Duration::from_secs(5)
+        );
+
+        let later = now + Duration::from_secs(100);
+        state.restart_exam(later);
+        assert_eq!(state.screen(), Screen::Exam);
+        let exam = state.exam().unwrap();
+        assert!(exam.finished().is_none());
+        assert_eq!(exam.elapsed(later), Duration::ZERO);
     }
 
     #[test]
