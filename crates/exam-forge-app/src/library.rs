@@ -379,8 +379,19 @@ impl Library {
     /// Validates EFF text and adds it to the library. Errors reject the
     /// exam with [`LibraryError::Invalid`]; warnings are allowed.
     pub fn insert(&mut self, eff_text: &str) -> Result<ExamId, LibraryError> {
+        self.insert_with_pictures(eff_text, &[])
+    }
+
+    /// Adds a user exam together with its pictures (path, file contents):
+    /// all of it, or nothing.
+    pub fn insert_with_pictures(
+        &mut self,
+        eff_text: &str,
+        pictures: &[(String, Vec<u8>)],
+    ) -> Result<ExamId, LibraryError> {
         let exam = parse(eff_text).map_err(LibraryError::Invalid)?;
-        self.conn.execute(
+        let tx = self.conn.transaction()?;
+        tx.execute(
             "INSERT INTO exams (builtin_key, title, source, description, question_count, \
              time_limit_minutes, pass_percent, builtin, eff_text, added_at) \
              VALUES (NULL, ?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8)",
@@ -395,7 +406,15 @@ impl Library {
                 now_unix_seconds(),
             ],
         )?;
-        Ok(self.conn.last_insert_rowid())
+        let id = tx.last_insert_rowid();
+        for (path, data) in pictures {
+            tx.execute(
+                "INSERT INTO pictures (exam_id, path, data) VALUES (?1, ?2, ?3)",
+                params![id, path, data],
+            )?;
+        }
+        tx.commit()?;
+        Ok(id)
     }
 
     /// Deletes a user exam. Built-in exams are refused.
@@ -799,6 +818,19 @@ mod tests {
             lib.set_picture(user, "images/a.png", b"5"),
             Err(LibraryError::NotFound(id)) if id == user
         ));
+    }
+
+    #[test]
+    fn an_exam_is_added_with_its_pictures_or_not_at_all() {
+        let mut lib = memory();
+        let picture = |path: &str| (path.to_string(), vec![1, 2, 3]);
+        let pictures = [picture("images/a.png"), picture("images/b.png")];
+        let id = lib.insert_with_pictures(VALID_MINIMAL, &pictures).unwrap();
+        assert_eq!(lib.pictures(id).unwrap().len(), 2);
+        let count = lib.list().unwrap().exams.len();
+        let twice = [picture("images/a.png"), picture("images/a.png")];
+        assert!(lib.insert_with_pictures(VALID_MINIMAL, &twice).is_err());
+        assert_eq!(lib.list().unwrap().exams.len(), count);
     }
 
     #[test]

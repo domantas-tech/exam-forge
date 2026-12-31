@@ -61,7 +61,9 @@ impl ExamForgeApp {
             }
             if ui
                 .button("Open file…")
-                .on_hover_text("Open an exam saved as a .md file. You can also drop it here.")
+                .on_hover_text(
+                    "Open an exam saved as a .md, .zip or .pdf file. You can also drop it here.",
+                )
                 .clicked()
             {
                 self.choose_file = true;
@@ -101,7 +103,7 @@ impl ExamForgeApp {
         let Ok(library) = &mut self.library else {
             return;
         };
-        match library.insert(&ready.eff_text) {
+        match library.insert_with_pictures(&ready.eff_text, &ready.pictures) {
             Ok(id) => {
                 self.import.clear();
                 self.refresh();
@@ -123,7 +125,7 @@ impl ExamForgeApp {
             choose.then(|| {
                 rfd::FileDialog::new()
                     .set_title("Open an exam")
-                    .add_filter("Exam files", &["md", "txt"])
+                    .add_filter("Exam files", &["md", "txt", "zip", "pdf"])
                     .add_filter("All files", &["*"])
                     .set_parent(frame)
                     .pick_file()
@@ -160,12 +162,20 @@ fn review_ui(ui: &mut egui::Ui, review: &Review, same_title: bool) -> bool {
             exam.time_limit_minutes,
             exam.pass_percent,
         ));
-        let pictures = crate::pictures::slots(exam).len();
-        if pictures > 0 {
+        let total = crate::pictures::slots(exam).len();
+        let included = ready.pictures.len();
+        if included > 0 {
             ui.label(format!(
-                "{pictures} {}: you can add {} from the source PDF after adding the exam.",
-                plural(pictures, "picture"),
-                if pictures == 1 { "it" } else { "them" }
+                "{included} of {total} {} included.",
+                plural(total, "picture")
+            ));
+        }
+        let missing = total.saturating_sub(included);
+        if missing > 0 {
+            ui.label(format!(
+                "{missing} {} missing: you can add {} from the source PDF after adding the exam.",
+                plural(missing, "picture"),
+                if missing == 1 { "it" } else { "them" }
             ));
         }
         if same_title {
@@ -193,6 +203,14 @@ fn review_ui(ui: &mut egui::Ui, review: &Review, same_title: bool) -> bool {
             egui::Label::new("Fix the text and check it again, or ask the AI to correct it.")
                 .wrap(),
         );
+        if review.from_pdf {
+            ui.add(
+                egui::Label::new(
+                    "Reading text from a PDF can go wrong. Pasting the AI's reply works better.",
+                )
+                .wrap(),
+            );
+        }
         problems_ui(ui, &review.errors);
     }
 

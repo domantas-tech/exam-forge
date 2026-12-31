@@ -26,6 +26,8 @@ directories = "6"
 # Renders pages of the source PDF for cropping pictures. Pure Rust.
 hayro = "0.10"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# Reads exam packages. Only stored and deflated entries, pure Rust.
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 # Native "Open file" dialog.
 rfd = "0.18"
 

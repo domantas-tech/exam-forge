@@ -23,6 +23,7 @@ pub mod compare;
 pub mod import;
 pub mod library;
 pub mod pdf;
+pub mod pdf_text;
 pub mod pictures;
 pub mod practice;
 pub mod state;

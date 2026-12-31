@@ -45,7 +45,7 @@ parse.
 | **Pasted text** | The AI's whole reply, pasted into the app | The normal way to import. The app extracts the EFF text from the reply (see §2.1), validates it, and stores it as a package itself. |
 | **Single file** | One `.md` file | The exam has no images. |
 | **Zip package** | One `.zip` containing exactly one `.md` file at its root, plus an `images/` folder | The exam references images. |
-| **PDF (optional)** | The `.md` content saved or printed as a PDF | Supported for convenience. The app extracts the text and parses it the same way. Images are **not** loaded from PDFs; the app shows the image's text description instead and warns the user. **Limitations:** PDF text extraction can lose leading indentation (option continuation lines, nested bullets) and adds page headers and footers. The app strips repeated header/footer lines, but the user should prefer `.md` or pasted text. |
+| **PDF (optional)** | The `.md` content saved or printed as a PDF | Supported for convenience. The app extracts the text and parses it the same way. Images are **not** loaded from PDFs; the app shows the image's text description instead and warns the user. **Limitations:** PDF text extraction can lose leading indentation (option continuation lines, nested bullets) and adds page headers and footers. The app strips repeated header/footer lines and rejoins lines broken at the page edge, but the user should prefer `.md` or pasted text. |
 
 The recommended file name is `<something>.exam.md`, but any `.md` name works.
 The app detects the format by its first line (see §3.1), not by the file name.
@@ -468,7 +468,7 @@ are shown but loading continues.
 | Code | Rule |
 |---|---|
 | W01 | Unknown property key (ignored) |
-| W02 | Image file not found in the package; the description is shown instead |
+| W02 | Image file not found in the package, larger than 5 MB, or not a readable picture; the description is shown instead |
 | W03 | Exam loaded from a PDF or a single `.md` file with image references; descriptions are shown instead |
 | W04 | Section has no questions |
 | W05 | Explanation has per-option lines for letters that do not exist |

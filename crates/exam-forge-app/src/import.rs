@@ -5,16 +5,26 @@
 //! This module has no GUI dependencies and is unit-tested directly.
 
 use std::fs::File;
-use std::io::Read;
+use std::io::{Cursor, Read};
 use std::path::Path;
 
-use eff::{Diagnostic, Exam, ParseOutcome};
+use eff::{Code, Diagnostic, Exam, ParseOutcome};
+use zip::ZipArchive;
+
+use crate::pdf::PdfDocument;
+use crate::pdf_text;
+use crate::pictures::{self, MAX_PICTURE_BYTES};
+
+/// Largest zip package that is opened: room for many pictures.
+const MAX_ZIP_BYTES: u64 = 500 * 1024 * 1024;
 
 /// A checked exam, or the reasons it cannot be added.
 #[derive(Debug, Clone)]
 pub struct Review {
     /// Name of the opened file, or `None` for pasted text.
     pub file_name: Option<String>,
+    /// The text was read from a PDF, which can lose parts of it.
+    pub from_pdf: bool,
     pub errors: Vec<Problem>,
     pub warnings: Vec<Problem>,
     /// Present if and only if there are no errors.
@@ -27,6 +37,8 @@ pub struct ReadyExam {
     pub exam: Exam,
     /// The text to store in the library.
     pub eff_text: String,
+    /// Pictures from a zip package: path in the exam and file contents.
+    pub pictures: Vec<(String, Vec<u8>)>,
 }
 
 /// One error or warning, ready to show.
@@ -77,9 +89,14 @@ impl Review {
         };
         let errors = problems(outcome.errors().collect());
         let warnings = problems(outcome.warnings().collect());
-        let ready = outcome.exam.map(|exam| ReadyExam { exam, eff_text });
+        let ready = outcome.exam.map(|exam| ReadyExam {
+            exam,
+            eff_text,
+            pictures: Vec::new(),
+        });
         Review {
             file_name,
+            from_pdf: false,
             errors,
             warnings,
             ready,
@@ -101,29 +118,209 @@ pub fn check_file(path: &Path) -> Result<Review, String> {
         |n| n.to_string_lossy().into_owned(),
     );
     let cannot_read = |err: std::io::Error| format!("Could not read \"{name}\": {err}");
-    // Read at most one byte past the limit; the parser then reports the file
-    // as too large (E17).
-    let mut bytes = Vec::new();
-    File::open(path)
-        .and_then(|file| file.take(eff::MAX_FILE_BYTES + 1).read_to_end(&mut bytes))
+    let mut file = File::open(path).map_err(cannot_read)?;
+    let mut start = Vec::new();
+    file.by_ref()
+        .take(4)
+        .read_to_end(&mut start)
         .map_err(cannot_read)?;
-
-    let kind = if bytes.starts_with(b"PK\x03\x04") {
-        Some("Zip packages")
-    } else if bytes.starts_with(b"%PDF") {
-        Some("PDF files")
+    let is_zip = start.starts_with(b"PK");
+    // Read at most one byte past the limit, to notice larger files.
+    let limit = if is_zip {
+        MAX_ZIP_BYTES
     } else {
-        None
+        eff::MAX_FILE_BYTES
     };
-    if let Some(kind) = kind {
-        return Err(format!(
-            "{kind} cannot be opened yet. Open the exam's .md file, or paste its text below."
-        ));
+    let mut bytes = start;
+    file.take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(cannot_read)?;
+    let too_large = u64::try_from(bytes.len()).map_or(true, |len| len > limit);
+
+    if is_zip || bytes.starts_with(b"%PDF") {
+        if too_large {
+            return Err(format!(
+                "\"{name}\" is larger than {} MB, too large for an exam.",
+                limit / (1024 * 1024)
+            ));
+        }
+        return if is_zip {
+            check_zip(name, bytes)
+        } else {
+            check_pdf(name, bytes)
+        };
     }
 
+    // The parser reports a file that is too large (E17).
     let outcome = eff::parse_md_bytes(&bytes);
     let text = String::from_utf8_lossy(&bytes).into_owned();
     Ok(Review::new(Some(name), outcome, &text, text.clone()))
+}
+
+/// Checks a zip package: one `.md` file at its root plus pictures
+/// (TEMPLATE_SPEC §2).
+fn check_zip(name: String, bytes: Vec<u8>) -> Result<Review, String> {
+    let damaged = |_| format!("\"{name}\" could not be opened. It may be damaged.");
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(damaged)?;
+
+    // Entry number and path of every file; some tools write backslashes.
+    let mut files = Vec::new();
+    for index in 0..archive.len() {
+        let entry = archive.by_index_raw(index).map_err(damaged)?;
+        if entry.is_file()
+            && let Ok(path) = entry.name()
+        {
+            files.push((index, path.replace('\\', "/")));
+        }
+    }
+    let texts: Vec<&(usize, String)> = files
+        .iter()
+        .filter(|(_, path)| {
+            // macOS adds hidden "._" files.
+            !path.contains('/') && !path.starts_with('.') && has_md_ending(path)
+        })
+        .collect();
+    let &[(index, _)] = texts.as_slice() else {
+        let found = if texts.is_empty() {
+            let nested = files
+                .iter()
+                .any(|(_, path)| has_md_ending(path) && !path.starts_with("__MACOSX/"));
+            if nested {
+                "The exam's .md file is inside a folder of this zip. Zip the .md file and the \
+                 images folder themselves, not the folder around them"
+                    .to_string()
+            } else {
+                "This zip contains no .md file, so it is not an exam package".to_string()
+            }
+        } else {
+            format!(
+                "This zip contains {} .md files; an exam package has exactly one",
+                texts.len()
+            )
+        };
+        let outcome = ParseOutcome {
+            exam: None,
+            diagnostics: vec![Diagnostic::file(Code::E18, found)],
+        };
+        return Ok(Review::new(Some(name), outcome, "", String::new()));
+    };
+
+    let text = read_entry(&mut archive, *index, eff::MAX_FILE_BYTES).ok_or_else(|| {
+        format!("The exam inside \"{name}\" could not be read. The zip may be damaged or protected with a password.")
+    })?;
+    let mut outcome = eff::parse_md_bytes(&text);
+    // "A single file has no pictures" does not apply to a package.
+    outcome.diagnostics.retain(|d| d.code != Code::W03);
+
+    let mut pictures: Vec<(String, Vec<u8>)> = Vec::new();
+    let refs = outcome.exam.as_ref().map(Exam::image_refs);
+    let mut seen = Vec::new();
+    for image in refs.unwrap_or_default() {
+        if seen.contains(&image.path) {
+            continue;
+        }
+        seen.push(image.path.clone());
+        let entry = files.iter().find(|(_, p)| *p == image.path).or_else(|| {
+            files
+                .iter()
+                .find(|(_, p)| p.eq_ignore_ascii_case(&image.path))
+        });
+        let problem = match entry {
+            None => "is not in the zip",
+            Some((index, _)) => match read_picture(&mut archive, *index) {
+                Ok(data) => {
+                    pictures.push((image.path, data));
+                    continue;
+                }
+                Err(problem) => problem,
+            },
+        };
+        outcome.diagnostics.push(Diagnostic::new(
+            Code::W02,
+            Some(image.line),
+            format!(
+                "The picture \"{}\" {problem}; its text description is shown instead",
+                image.path
+            ),
+        ));
+    }
+    let text = String::from_utf8_lossy(&text).into_owned();
+    let mut review = Review::new(Some(name), outcome, &text, text.clone());
+    if let Some(ready) = &mut review.ready {
+        ready.pictures = pictures;
+    }
+    Ok(review)
+}
+
+fn has_md_ending(path: &str) -> bool {
+    path.to_ascii_lowercase().ends_with(".md")
+}
+
+/// Unpacks one file, at most one byte past `limit`. `None` when it is
+/// damaged or encrypted.
+fn read_entry(
+    archive: &mut ZipArchive<Cursor<Vec<u8>>>,
+    index: usize,
+    limit: u64,
+) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let entry = archive.by_index(index).ok()?;
+    entry.take(limit + 1).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+/// Unpacks a picture. `Err` says what is wrong with it.
+fn read_picture(
+    archive: &mut ZipArchive<Cursor<Vec<u8>>>,
+    index: usize,
+) -> Result<Vec<u8>, &'static str> {
+    const DAMAGED: &str = "is damaged or not a PNG or JPEG picture";
+    let data = read_entry(archive, index, MAX_PICTURE_BYTES as u64).ok_or(DAMAGED)?;
+    if data.len() > MAX_PICTURE_BYTES {
+        return Err("is larger than 5 MB");
+    }
+    if !pictures::is_readable(&data) {
+        return Err(DAMAGED);
+    }
+    Ok(data)
+}
+
+/// Checks an exam whose text was saved or printed as a PDF.
+fn check_pdf(name: String, bytes: Vec<u8>) -> Result<Review, String> {
+    let document = PdfDocument::from_bytes(bytes, name.clone())?;
+    let text = pdf_text::rebuild(&document.letters()?);
+    if text.trim().is_empty() {
+        return Err(format!(
+            "\"{name}\" contains no text, only pictures of it. Convert it with an AI chat \
+             first, then paste its reply here."
+        ));
+    }
+    if !text.lines().any(|l| l.trim().starts_with("@exam-forge")) {
+        return Err(format!(
+            "\"{name}\" is an ordinary PDF, not an exam made for this app. Convert it with an \
+             AI chat first, then paste its reply here. You will need this PDF again to add \
+             pictures and to compare the questions."
+        ));
+    }
+    // The same rules as for pasted text also drop what the page has around
+    // the exam, such as code fences or a date at the top.
+    let mut pasted = eff::parse_pasted(&text);
+    let first_image = pasted
+        .outcome
+        .exam
+        .as_ref()
+        .and_then(|exam| exam.image_refs().iter().map(|i| i.line).min());
+    if let Some(line) = first_image {
+        pasted.outcome.diagnostics.push(Diagnostic::new(
+            Code::W03,
+            Some(line),
+            "Pictures are not read from a PDF; their text descriptions are shown instead. You \
+             can add the pictures after adding the exam",
+        ));
+    }
+    let mut review = Review::new(Some(name), pasted.outcome, &text, pasted.eff_text);
+    review.from_pdf = true;
+    Ok(review)
 }
 
 /// What the import screen holds between frames.
@@ -237,9 +434,9 @@ mod tests {
     #[test]
     fn unsupported_and_unreadable_files_are_explained() {
         let (_dir, path) = write("exam.zip", b"PK\x03\x04rest");
-        assert!(check_file(&path).unwrap_err().contains("Zip packages"));
+        assert!(check_file(&path).unwrap_err().contains("damaged"));
         let (_dir, path) = write("exam.pdf", b"%PDF-1.7");
-        assert!(check_file(&path).unwrap_err().contains("PDF files"));
+        assert!(check_file(&path).unwrap_err().contains("exam.pdf"));
         let (dir, _path) = write("x", b"");
         let missing = check_file(&dir.path().join("gone.md")).unwrap_err();
         assert!(missing.contains("gone.md"), "{missing}");
@@ -265,5 +462,105 @@ mod tests {
         assert_eq!(state.text, VALID);
         state.clear();
         assert!(state.text.is_empty() && state.message().is_none());
+    }
+
+    const WITH_PICTURES: &str = "@exam-forge 1\ntitle: T\nquestion_count: 1\n@question 1\n\
+        @stem\n![one](images/a.png)\n![two](images/b.png)\n![three](images/c.jpg)\n\
+        @options\na) A\nb) B\n@answer a\n@end-exam\n";
+
+    fn zip_file(entries: &[(&str, &[u8])]) -> (tempfile::TempDir, std::path::PathBuf) {
+        use std::io::Write;
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, data) in entries {
+            let options = zip::write::SimpleFileOptions::default();
+            writer.start_file(*name, options).unwrap();
+            writer.write_all(data).unwrap();
+        }
+        let bytes = writer.finish().unwrap().into_inner();
+        write("exam.zip", &bytes)
+    }
+
+    fn png() -> Vec<u8> {
+        let mut bytes = Cursor::new(Vec::new());
+        image::RgbImage::new(20, 20)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        bytes.into_inner()
+    }
+
+    #[test]
+    fn zip_package_brings_its_pictures() {
+        let png = png();
+        let (_dir, path) = zip_file(&[
+            ("my.exam.md", WITH_PICTURES.as_bytes()),
+            ("__MACOSX/._my.exam.md", b"x"),
+            ("._my.exam.md", b"x"),
+            ("images\\A.PNG", &png),
+            ("images/b.png", b"not a picture"),
+            ("images/unused.png", &png),
+        ]);
+        let review = check_file(&path).unwrap();
+        assert!(review.errors.is_empty(), "{:?}", review.errors);
+        let ready = review.ready.unwrap();
+        assert_eq!(ready.eff_text, WITH_PICTURES);
+        assert_eq!(ready.pictures, [("images/a.png".to_string(), png)]);
+        let warnings: Vec<&str> = review.warnings.iter().map(|w| w.message.as_str()).collect();
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings[0].starts_with("W02 (line 7)") && warnings[0].contains("damaged"));
+        assert!(warnings[1].starts_with("W02 (line 8)") && warnings[1].contains("not in the zip"));
+    }
+
+    #[test]
+    fn oversized_pictures_are_left_out() {
+        let mut big = png();
+        big.resize(MAX_PICTURE_BYTES + 1, 0);
+        let (_dir, path) = zip_file(&[("e.md", WITH_PICTURES.as_bytes()), ("images/a.png", &big)]);
+        let review = check_file(&path).unwrap();
+        assert!(review.ready.unwrap().pictures.is_empty());
+        assert!(review.warnings[0].message.contains("5 MB"));
+    }
+
+    #[test]
+    fn zip_needs_exactly_one_exam_at_its_root() {
+        let valid = VALID.as_bytes();
+        for (entries, expected) in [
+            (vec![], "no .md file"),
+            (vec![("a.txt", valid)], "no .md file"),
+            (vec![("exam/a.md", valid)], "inside a folder"),
+            (vec![("a.md", valid), ("b.MD", valid)], "2 .md files"),
+        ] {
+            let (_dir, path) = zip_file(&entries);
+            let review = check_file(&path).unwrap();
+            assert!(review.ready.is_none());
+            let message = &review.errors[0].message;
+            assert!(message.starts_with("E18"), "{message}");
+            assert!(message.contains(expected), "{message}");
+        }
+        // Mistakes in the exam itself are reported as usual.
+        let (_dir, path) = zip_file(&[("a.md", INVALID.as_bytes())]);
+        let review = check_file(&path).unwrap();
+        assert!(review.ready.is_none() && review.errors[0].excerpt.is_some());
+    }
+
+    #[test]
+    fn pdf_text_is_checked_like_pasted_text() {
+        let pdf = crate::pdf::text_pdf(&[WITH_PICTURES]);
+        let (_dir, path) = write("exam.pdf", &pdf);
+        let review = check_file(&path).unwrap();
+        assert!(review.from_pdf && review.errors.is_empty(), "{review:?}");
+        assert_eq!(review.warnings.len(), 1);
+        assert!(review.warnings[0].message.starts_with("W03"));
+        let ready = review.ready.unwrap();
+        assert_eq!(ready.exam, eff::parse_eff(WITH_PICTURES).exam.unwrap());
+        assert!(ready.pictures.is_empty());
+    }
+
+    #[test]
+    fn the_source_pdf_is_recognized() {
+        let pdf = crate::pdf::text_pdf(&["Sample Exam A\nQuestion 1"]);
+        let (_dir, path) = write("source.pdf", &pdf);
+        assert!(check_file(&path).unwrap_err().contains("ordinary PDF"));
+        let (_dir, path) = write("scan.pdf", &crate::pdf::test_pdf(1));
+        assert!(check_file(&path).unwrap_err().contains("no text"));
     }
 }
