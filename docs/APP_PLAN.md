@@ -84,6 +84,25 @@ Instant-feedback practice over all questions of an exam, in file order.
   went. Scoring follows TEMPLATE_SPEC §3.7 (exact set only, no partial
   credit; unchecked questions earn nothing). "Retry" starts again.
 
+### 6. Exam mode
+"Start exam" on the exam's own page simulates the real exam.
+
+- Only the first section, which is the real exam (TEMPLATE_SPEC §3.3). Other
+  sections stay practice only.
+- Free movement between questions, also through a list of question numbers
+  that shows which ones are answered. Answers can be changed until the end,
+  and nothing shows whether they are right.
+- The remaining time (`time_limit_minutes`) is always visible and stands out
+  in the last 5 minutes. At zero the exam ends by itself and is scored.
+  Without a time limit, the elapsed time is shown instead.
+- "Finish exam" asks first and says how many questions are unanswered.
+  Leaving the exam or closing the app asks first too.
+- The results show points, percent, passed or not passed, the time used and
+  how each question went. Scoring follows TEMPLATE_SPEC §3.7. A question with
+  too few options picked counts as unanswered and earns nothing.
+
+Status: built. Attempts are not saved, and an exam cannot be paused.
+
 ## Proposed (to confirm)
 
 - **Automatic source check (extends feature 3):** the user attaches the
@@ -98,9 +117,7 @@ Instant-feedback practice over all questions of an exam, in file order.
   Limits: scanned (image-only) PDFs have no text to compare against, and
   text inside diagrams can't be checked.
 
-- **More practice modes (extends feature 5):** Exam mode (timed, no
-  feedback until the end, uses `time_limit_minutes` / `pass_percent`) and
-  Review mode (go through answers and explanations).
+- **Review mode (extends feature 5):** go through answers and explanations.
 - **Section choice:** main exam, additional questions, or all; optional
   shuffling of question order (option order stays fixed, because options
   like "i and iv" depend on it).
