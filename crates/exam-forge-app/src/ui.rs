@@ -6,13 +6,17 @@
 
 mod compare;
 mod content;
+mod history;
 mod import;
 mod pictures;
 mod viewer;
 
+use std::collections::HashMap;
+
 use eframe::egui::{self, Color32, RichText};
 
 use crate::import::ImportState;
+use crate::library::attempts::AttemptSummary;
 use crate::library::{DamagedExam, ExamId, ExamSummary, Library, StoredExam};
 use crate::practice::{self, PracticeSession, QuestionResult, Tally};
 use crate::state::{APP_NAME, APP_TAGLINE, APP_VERSION, AppState, NavItem, PendingLeave, Screen};
@@ -45,8 +49,12 @@ pub struct ExamForgeApp {
     exams: Vec<ExamSummary>,
     /// Library rows that could not be read.
     damaged: Vec<DamagedExam>,
+    /// The latest attempt of each exam that has one.
+    latest: HashMap<ExamId, AttemptSummary>,
     /// The exam shown on the detail screen and used for practice.
     opened: Option<StoredExam>,
+    /// The attempts of the opened exam.
+    history: history::History,
     /// An exam waiting for the user to confirm deletion.
     pending_delete: Option<ExamId>,
     /// A one-line message shown above the library list.
@@ -79,7 +87,9 @@ impl ExamForgeApp {
             library,
             exams: Vec::new(),
             damaged: Vec::new(),
+            latest: HashMap::new(),
             opened: None,
+            history: history::History::default(),
             pending_delete: None,
             status: None,
             import: ImportState::default(),
@@ -111,17 +121,31 @@ impl ExamForgeApp {
                     self.status = Some(err.to_string());
                 }
             }
+            match library.latest_attempts() {
+                Ok(latest) => self.latest = latest,
+                Err(err) => {
+                    self.latest.clear();
+                    self.status = Some(err.to_string());
+                }
+            }
         }
     }
 
     /// Applies a navigation change. When the screen changes, the status
     /// line and any pending delete belong to the old screen and are cleared.
+    /// Finishing a session saves it.
     fn update_state(&mut self, change: impl FnOnce(&mut AppState)) {
         let before = self.state.screen();
         change(&mut self.state);
         if self.state.screen() != before {
             self.status = None;
             self.pending_delete = None;
+            self.history.pending = None;
+            // Only the way from the questions to the results ends an
+            // attempt; coming back to the results does not.
+            if before == Screen::Practice {
+                self.save_attempt();
+            }
         }
     }
 
@@ -207,6 +231,12 @@ impl ExamForgeApp {
                     exam.time_limit_minutes,
                     exam.pass_percent,
                 ));
+                if let Some(latest) = self.latest.get(&exam.id) {
+                    ui.label(format!(
+                        "Latest result: {}",
+                        crate::history::attempt_line(latest)
+                    ));
+                }
                 if let Some(source) = exam.source.as_deref().and_then(|s| s.lines().next()) {
                     ui.add(egui::Label::new(RichText::new(source).weak()).wrap());
                 }
@@ -293,6 +323,7 @@ impl ExamForgeApp {
                 self.pictures = pictures::Pictures::new(&stored.exam, pictures);
                 self.compare = compare::CompareState::new(&stored.exam, reviews);
                 self.opened = Some(stored);
+                self.load_history(id);
                 true
             }
             Err(err) => {
@@ -372,6 +403,7 @@ impl ExamForgeApp {
         if let Some(status) = &self.status {
             ui.colored_label(ui.visuals().warn_fg_color, status);
         }
+        self.history_ui(ui, id);
         self.compare_entry_ui(ui, id);
         self.pictures_ui(ui, id);
     }
@@ -944,8 +976,10 @@ mod tests {
     /// or system fonts.
     #[test]
     fn ui_symbols_are_in_default_fonts() {
-        const SOURCES: [(&str, &str); 12] = [
+        const SOURCES: [(&str, &str); 14] = [
             ("ui.rs", include_str!("ui.rs")),
+            ("ui/history.rs", include_str!("ui/history.rs")),
+            ("history.rs", include_str!("history.rs")),
             ("ui/content.rs", include_str!("ui/content.rs")),
             ("ui/import.rs", include_str!("ui/import.rs")),
             ("ui/pictures.rs", include_str!("ui/pictures.rs")),

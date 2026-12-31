@@ -6,6 +6,7 @@
 //!   ISTQB CTFL excerpt always listed first.
 //! - [`compare`] finds questions worth checking against the source and fixes
 //!   their text.
+//! - [`history`] turns finished sessions into attempts for the library.
 //! - [`import`] checks a pasted reply or an exam file before it is saved.
 //! - [`pdf`] draws the pages of a source PDF.
 //! - [`pictures`] lists an exam's pictures and crops them from a page.
@@ -20,6 +21,7 @@
 //! network calls.
 
 pub mod compare;
+pub mod history;
 pub mod import;
 pub mod library;
 pub mod pdf;
