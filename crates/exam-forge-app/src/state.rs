@@ -3,6 +3,7 @@
 
 use crate::library::ExamId;
 use crate::practice::PracticeSession;
+use crate::review::{Attempt, Review};
 
 /// Human-readable app name, used for the window title and headings.
 pub const APP_NAME: &str = "Exam Forge";
@@ -80,8 +81,10 @@ pub enum Screen {
     Compare(ExamId),
     /// A running practice session.
     Practice,
-    /// The score of the last practice session.
+    /// The score of a finished attempt.
     Results,
+    /// Looking back at one question of that attempt.
+    Review,
     /// Adding an exam.
     Import,
     Settings,
@@ -105,6 +108,8 @@ pub enum PendingLeave {
 pub struct AppState {
     screen: Screen,
     practice: Option<PracticeSession>,
+    /// The finished attempt on the results and review screens.
+    review: Option<Review>,
     pending_leave: Option<PendingLeave>,
 }
 
@@ -123,6 +128,7 @@ impl AppState {
             | Screen::Compare(_)
             | Screen::Practice
             | Screen::Results
+            | Screen::Review
             | Screen::StorageError => NavItem::Library,
             Screen::Import => NavItem::Import,
             Screen::Settings => NavItem::Settings,
@@ -136,9 +142,15 @@ impl AppState {
         self.screen = screen;
     }
 
+    /// Forgets the practice session and the attempt being looked at.
+    fn drop_session(&mut self) {
+        self.practice = None;
+        self.review = None;
+    }
+
     /// Opens a side-menu entry. Any practice session is dropped.
     pub fn navigate(&mut self, item: NavItem) {
-        self.practice = None;
+        self.drop_session();
         self.set_screen(item.screen());
     }
 
@@ -196,25 +208,26 @@ impl AppState {
 
     /// Shows the details of an exam. Any practice session is dropped.
     pub fn open_exam(&mut self, id: ExamId) {
-        self.practice = None;
+        self.drop_session();
         self.set_screen(Screen::ExamDetail(id));
     }
 
     /// Shows the crop tool for an exam's picture.
     pub fn open_crop(&mut self, id: ExamId) {
-        self.practice = None;
+        self.drop_session();
         self.set_screen(Screen::CropPicture(id));
     }
 
     /// Shows the compare screen of an exam.
     pub fn open_compare(&mut self, id: ExamId) {
-        self.practice = None;
+        self.drop_session();
         self.set_screen(Screen::Compare(id));
     }
 
     /// Starts a practice session.
     pub fn start_practice(&mut self, session: PracticeSession) {
         self.practice = Some(session);
+        self.review = None;
         self.set_screen(Screen::Practice);
     }
 
@@ -226,6 +239,7 @@ impl AppState {
             return false;
         };
         session.restart();
+        self.review = None;
         self.set_screen(Screen::Practice);
         true
     }
@@ -242,20 +256,50 @@ impl AppState {
     /// Ends the practice session and shows its score. The session is kept
     /// for the results screen. Does nothing without a session.
     pub fn finish_practice(&mut self) {
-        if self.practice.is_some() {
+        if let Some(session) = &self.practice {
+            self.show_attempt(Attempt::from_session(session));
+        }
+    }
+
+    /// Shows the results of a finished attempt, however it was made.
+    pub fn show_attempt(&mut self, attempt: Attempt) {
+        self.review = Some(Review::new(attempt));
+        self.set_screen(Screen::Results);
+    }
+
+    /// The finished attempt on the results and review screens.
+    pub fn review(&self) -> Option<&Review> {
+        self.review.as_ref()
+    }
+
+    pub fn review_mut(&mut self) -> Option<&mut Review> {
+        self.review.as_mut()
+    }
+
+    /// Opens the review of the question at `index` of the finished attempt.
+    /// Does nothing if the results do not show that question.
+    pub fn open_review(&mut self, index: usize) {
+        if self.review.as_mut().is_some_and(|r| r.open(index)) {
+            self.set_screen(Screen::Review);
+        }
+    }
+
+    /// Returns from a question's review to the results.
+    pub fn back_to_results(&mut self) {
+        if self.review.is_some() {
             self.set_screen(Screen::Results);
         }
     }
 
     /// Returns to the library list, dropping any practice session.
     pub fn back_to_library(&mut self) {
-        self.practice = None;
+        self.drop_session();
         self.set_screen(Screen::Library);
     }
 
     /// Shows the storage error screen.
     pub fn storage_failed(&mut self) {
-        self.practice = None;
+        self.drop_session();
         self.set_screen(Screen::StorageError);
     }
 }
@@ -367,6 +411,38 @@ mod tests {
         assert_eq!(state.screen(), Screen::Results);
         assert_eq!(state.active_nav(), NavItem::Library);
         assert_eq!(state.practice().unwrap().exam_id(), 7);
+    }
+
+    #[test]
+    fn review_and_back_keeps_the_results() {
+        let mut state = AppState::default();
+        state.open_review(0);
+        state.back_to_results();
+        assert_eq!(state.screen(), Screen::Library, "nothing to review");
+
+        state.start_practice(session());
+        state.practice_mut().unwrap().toggle('b');
+        state.practice_mut().unwrap().check();
+        state.finish_practice();
+        let before = state.review().unwrap().attempt().clone();
+        state.review_mut().unwrap().set_only_missed(true);
+
+        state.open_review(0);
+        assert_eq!(state.screen(), Screen::Results, "hidden by the switch");
+        state.open_review(3);
+        assert_eq!(state.screen(), Screen::Review);
+        assert_eq!(state.active_nav(), NavItem::Library);
+        assert_eq!(state.review().unwrap().current_index(), 3);
+
+        state.back_to_results();
+        assert_eq!(state.screen(), Screen::Results);
+        assert!(state.practice().is_some(), "Retry still works");
+        let review = state.review().unwrap();
+        assert!(review.only_missed());
+        assert_eq!(*review.attempt(), before);
+
+        assert!(state.restart_practice());
+        assert!(state.review().is_none());
     }
 
     #[test]

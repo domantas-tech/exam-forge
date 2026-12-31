@@ -84,6 +84,22 @@ Instant-feedback practice over all questions of an exam, in file order.
   went. Scoring follows TEMPLATE_SPEC §3.7 (exact set only, no partial
   credit; unchecked questions earn nothing). "Retry" starts again.
 
+### 6. Results: per-question review
+Look back at the answers from the results screen, after practice and after
+exam mode alike.
+
+- Every question in the results can be clicked and opens a read-only review:
+  the question with its tables and pictures, what the user picked, the correct
+  answer and the explanation, in the same colours as practice after "Check".
+  Unanswered questions say "Not answered".
+- "Previous", "Next" and "Back to results". Going back keeps the results as
+  they were.
+- "Only wrong and unanswered" limits both the list and Previous / Next. If
+  everything was right, the app says so.
+
+Status: built. The screens show a finished attempt and do not need a running
+session, so a saved attempt can use them later.
+
 ## Proposed (to confirm)
 
 - **Automatic source check (extends feature 3):** the user attaches the
@@ -104,8 +120,8 @@ Instant-feedback practice over all questions of an exam, in file order.
 - **Section choice:** main exam, additional questions, or all; optional
   shuffling of question order (option order stays fixed, because options
   like "i and iv" depend on it).
-- **Results (extends feature 5):** per-question review from the score
-  screen, breakdown by learning objective and K-level when present.
+- **Results (extends feature 6):** breakdown by learning objective and
+  K-level when present.
 - **History:** past attempts per exam, plus "retry only the questions I got
   wrong".
 - **Library (extends feature 4):** rename and re-import exams.

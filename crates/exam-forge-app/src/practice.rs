@@ -228,6 +228,11 @@ impl PracticeSession {
         &self.selected[self.current]
     }
 
+    /// Options picked for the question at `index`, checked or not.
+    pub fn selection_of(&self, index: usize) -> Option<&BTreeSet<char>> {
+        self.selected.get(index)
+    }
+
     /// Whether the current question has been checked.
     pub fn is_checked(&self) -> bool {
         self.checked[self.current]
