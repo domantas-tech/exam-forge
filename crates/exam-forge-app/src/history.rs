@@ -5,8 +5,14 @@
 
 use eff::{Block, Exam, ExplanationPart, Question};
 
-use crate::library::attempts::{AttemptAnswer, AttemptMode, AttemptSummary, NewAttempt};
-use crate::practice::PracticeSession;
+use std::time::Duration;
+
+use crate::exam_mode::format_time;
+use crate::library::attempts::{
+    AttemptAnswer, AttemptMode, AttemptSummary, NewAttempt, StoredAttempt,
+};
+use crate::practice::{PracticeSession, Score, SectionScore, Tally, section_title};
+use crate::review::{AnsweredQuestion, Attempt};
 
 /// The attempt to store for a finished session, or `None` if no question
 /// was answered.
@@ -35,6 +41,74 @@ pub fn finished_attempt(
         passed: score.passed,
         seconds_used,
         answers,
+    })
+}
+
+/// Rebuilds a stored attempt for the results and review screens. The
+/// questions are shown as they were then and compared with the exam as it is
+/// `now`. Points, verdict and results are the stored ones, never worked out
+/// again.
+pub fn saved_attempt(stored: &StoredAttempt, now: &Exam) -> Result<Attempt, String> {
+    let damaged = || "This attempt is damaged, so its answers cannot be shown.".to_string();
+    let summary = &stored.summary;
+    let then = eff::parse_eff(&stored.eff_text).exam.ok_or_else(damaged)?;
+    let titles: Vec<String> = then.sections.iter().map(section_title).collect();
+    let mut tallies = vec![Tally::default(); titles.len()];
+    let mut overall = Tally::default();
+    let mut questions = Vec::with_capacity(stored.answers.len());
+    for answer in &stored.answers {
+        let (index, question) = then
+            .sections
+            .iter()
+            .enumerate()
+            .find_map(|(i, section)| {
+                let mut questions = section.questions.iter();
+                Some((i, questions.find(|q| q.id == answer.question_id)?))
+            })
+            .ok_or_else(damaged)?;
+        overall.add(question.points, answer.result);
+        tallies[index].add(question.points, answer.result);
+        questions.push(AnsweredQuestion {
+            question: question.clone(),
+            section: titles[index].clone(),
+            picked: answer.picked.iter().copied().collect(),
+            result: answer.result,
+            change: change_since(question, now),
+        });
+    }
+    let mut scores = titles
+        .into_iter()
+        .zip(tallies)
+        .map(|(title, tally)| SectionScore { title, tally });
+    let mut main = scores.next().ok_or_else(damaged)?;
+    main.tally.earned_points = summary.earned_points;
+    main.tally.total_points = summary.total_points;
+
+    let mut notes = vec![format!("{} on {}", summary.mode.label(), summary.finished)];
+    if let Some(seconds) = summary.seconds_used {
+        notes.push(format!("Time used: {}", time_text(seconds)));
+    }
+    match questions.iter().filter(|q| q.change.is_some()).count() {
+        0 => {}
+        1 => notes.push(
+            "1 question was changed or removed since then. Your score stays as it was.".to_string(),
+        ),
+        n => notes.push(format!(
+            "{n} questions were changed or removed since then. Your score stays as it was."
+        )),
+    }
+    Ok(Attempt {
+        title: then.title.clone(),
+        pass_percent: then.pass_percent,
+        has_sections: summary.mode == AttemptMode::Practice && then.sections.len() > 1,
+        notes,
+        score: Score {
+            main,
+            additional: scores.filter(|s| s.tally.total > 0).collect(),
+            overall,
+            passed: summary.passed,
+        },
+        questions,
     })
 }
 
@@ -110,7 +184,7 @@ pub fn result_text(attempt: &AttemptSummary) -> String {
     text
 }
 
-/// "2027-01-31 18:05 · Exam · 80% (4 / 5 points) · Passed · 12:05".
+/// "2027-01-31 18:05 · Exam · 80% (4 / 5 points) · Passed · Time 12:05".
 pub fn attempt_line(attempt: &AttemptSummary) -> String {
     let mut line = format!(
         "{} · {} · {}",
@@ -119,19 +193,13 @@ pub fn attempt_line(attempt: &AttemptSummary) -> String {
         result_text(attempt)
     );
     if let Some(seconds) = attempt.seconds_used {
-        line.push_str(&format!(" · {}", time_text(seconds)));
+        line.push_str(&format!(" · Time {}", time_text(seconds)));
     }
     line
 }
 
-/// "4:05 min" or "1:04:05 h".
 fn time_text(seconds: u64) -> String {
-    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
-    if hours > 0 {
-        format!("{hours}:{minutes:02}:{seconds:02} h")
-    } else {
-        format!("{minutes}:{seconds:02} min")
-    }
+    format_time(Duration::from_secs(seconds))
 }
 
 #[cfg(test)]
@@ -177,6 +245,46 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_attempt_shows_the_same_as_the_finished_one() {
+        let now = exam(CTFL);
+        let mut session = PracticeSession::new(1, &now).unwrap();
+        for letters in ["b", "ab", "", "d", "a", "b"] {
+            letters.chars().for_each(|c| session.toggle(c));
+            session.check();
+            session.go_next();
+        }
+        let new = finished_attempt(&session, AttemptMode::Practice, None).unwrap();
+        let stored = StoredAttempt {
+            summary: AttemptSummary {
+                id: 1,
+                exam_id: 1,
+                finished: "2027-01-31 18:05".to_string(),
+                mode: new.mode,
+                earned_points: new.earned_points,
+                total_points: new.total_points,
+                passed: new.passed,
+                seconds_used: None,
+            },
+            eff_text: CTFL.to_string(),
+            answers: new.answers,
+        };
+        let mut shown = saved_attempt(&stored, &now).unwrap();
+        assert_eq!(shown.notes, ["Practice on 2027-01-31 18:05"]);
+        shown.notes.clear();
+        assert_eq!(shown, Attempt::from_session(&session));
+
+        let broken = StoredAttempt {
+            eff_text: "not an exam".to_string(),
+            ..stored
+        };
+        assert!(
+            saved_attempt(&broken, &now)
+                .unwrap_err()
+                .contains("damaged")
+        );
+    }
+
+    #[test]
     fn changed_and_removed_questions_are_told_apart() {
         let text = |stem: &str, id: &str| {
             format!(
@@ -214,7 +322,7 @@ mod tests {
         };
         assert_eq!(
             attempt_line(&attempt),
-            "2027-01-31 18:05 · Exam · 80% (4 / 5 points) · Passed · 12:05 min"
+            "2027-01-31 18:05 · Exam · 80% (4 / 5 points) · Passed · Time 12:05"
         );
         attempt.mode = AttemptMode::Practice;
         attempt.passed = None;
@@ -223,6 +331,6 @@ mod tests {
             attempt_line(&attempt),
             "2027-01-31 18:05 · Practice · 80% (4 / 5 points)"
         );
-        assert_eq!(time_text(3_845), "1:04:05 h");
+        assert_eq!(time_text(3_845), "1:04:05");
     }
 }

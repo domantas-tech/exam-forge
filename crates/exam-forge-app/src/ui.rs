@@ -1,11 +1,12 @@
 //! egui/eframe rendering of the app state.
 //!
 //! This layer only draws and forwards clicks: navigation lives in
-//! [`crate::state`], storage in [`crate::library`] and practice logic in
-//! [`crate::practice`].
+//! [`crate::state`], storage in [`crate::library`] and the logic of practice
+//! and exams in [`crate::practice`] and [`crate::exam_mode`].
 
 mod compare;
 mod content;
+mod exam;
 mod history;
 mod import;
 mod pictures;
@@ -14,9 +15,11 @@ mod review;
 mod viewer;
 
 use std::collections::HashMap;
+use std::time::Instant;
 
 use eframe::egui::{self, Color32, RichText};
 
+use crate::exam_mode::ExamSession;
 use crate::import::ImportState;
 use crate::library::attempts::AttemptSummary;
 use crate::library::{DamagedExam, ExamId, ExamSummary, Library, StoredExam};
@@ -149,7 +152,7 @@ impl ExamForgeApp {
             self.history.pending = None;
             // Only the way from the questions to the results ends an
             // attempt; coming back to the results does not.
-            if before == Screen::Practice {
+            if matches!(before, Screen::Practice | Screen::Exam) {
                 self.save_attempt();
             }
             if self.state.screen() == Screen::Results && before != Screen::Review {
@@ -397,16 +400,39 @@ impl ExamForgeApp {
         }
 
         ui.add_space(16.0);
-        if ui
-            .add(egui::Button::new(
-                RichText::new("Start practice").size(16.0),
-            ))
-            .on_hover_text("Answer one question at a time and check each answer right away.")
-            .clicked()
-        {
+        let (practise, take_exam) = ui
+            .horizontal(|ui| {
+                let practise = ui
+                    .button(RichText::new("Start practice").size(16.0))
+                    .on_hover_text(
+                        "Answer one question at a time and check each answer right away.",
+                    )
+                    .clicked();
+                let take_exam = ui
+                    .button(RichText::new("Start exam").size(16.0))
+                    .on_hover_text(
+                        "Like the real exam: only the first section, with its time limit, and \
+                         no feedback until the end.",
+                    )
+                    .clicked();
+                (practise, take_exam)
+            })
+            .inner;
+        if practise {
             match PracticeSession::new(id, exam) {
                 Some(session) => self.update_state(|state| state.start_practice(session)),
                 None => self.status = Some("This exam has no questions.".to_string()),
+            }
+        } else if take_exam {
+            match ExamSession::new(id, exam, Instant::now()) {
+                Some(session) => self.update_state(|state| state.start_exam(session)),
+                None => {
+                    self.status = Some(
+                        "The first section is the real exam, but it has no questions here. You \
+                         can still practise."
+                            .to_string(),
+                    );
+                }
             }
         }
         if let Some(status) = &self.status {
@@ -438,19 +464,14 @@ impl ExamForgeApp {
                      points."
                         .to_string()
                 }
+                // Only an exam asks these.
+                PendingLeave::FinishExam | PendingLeave::CloseApp => return,
             };
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.add(egui::Label::new(RichText::new(question).strong()).wrap());
-                ui.horizontal(|ui| {
-                    if ui.button("Yes").clicked() {
-                        action = Some(PracticeAction::ConfirmLeave);
-                    }
-                    if ui.button("Cancel").clicked() {
-                        action = Some(PracticeAction::CancelLeave);
-                    }
-                });
-            });
+            match confirm_ui(ui, &question) {
+                Some(true) => action = Some(PracticeAction::ConfirmLeave),
+                Some(false) => action = Some(PracticeAction::CancelLeave),
+                None => {}
+            }
             ui.add_space(8.0);
         }
         let index = session.current_index();
@@ -523,7 +544,9 @@ impl ExamForgeApp {
         match action {
             PracticeAction::Finish => self.update_state(AppState::finish_practice),
             PracticeAction::EndNow => self.update_state(AppState::request_end_practice),
-            PracticeAction::ConfirmLeave => self.update_state(AppState::confirm_leave),
+            PracticeAction::ConfirmLeave => {
+                self.update_state(|state| state.confirm_leave(Instant::now()));
+            }
             PracticeAction::CancelLeave => self.update_state(AppState::cancel_leave),
             PracticeAction::Toggle(letter) => {
                 if let Some(session) = self.state.practice_mut() {
@@ -564,6 +587,14 @@ impl ExamForgeApp {
         ui.heading("Results");
         ui.label(RichText::new(&attempt.title).weak());
         ui.add_space(8.0);
+        if let Some(status) = &self.status {
+            let text = RichText::new(status).color(ui.visuals().warn_fg_color);
+            ui.add(egui::Label::new(text).wrap());
+            ui.add_space(8.0);
+        }
+        for note in &attempt.notes {
+            ui.label(note);
+        }
 
         // The pass mark applies to the first section only (TEMPLATE_SPEC
         // §3.3), so the verdict sits next to that section's score.
@@ -610,17 +641,27 @@ impl ExamForgeApp {
 
         ui.add_space(16.0);
         let mut back = false;
+        let mut back_to_exam = None;
         let mut retry = false;
         ui.horizontal(|ui| {
             back = ui.button("‹ Back to library").clicked();
+            if let Some(opened) = &self.opened {
+                let clicked = ui.button("‹ Back to exam").clicked();
+                back_to_exam = clicked.then_some(opened.summary.id);
+            }
             // An attempt can be shown without a session to start again.
-            retry = self.state.practice().is_some() && ui.button("Retry").clicked();
+            let session = self.state.practice().is_some() || self.state.exam().is_some();
+            retry = session && ui.button("Retry").clicked();
         });
         if back {
             self.update_state(AppState::back_to_library);
+        } else if let Some(id) = back_to_exam {
+            self.update_state(|state| state.open_exam(id));
         } else if retry {
             self.update_state(|state| {
-                state.restart_practice();
+                if !state.restart_practice() {
+                    state.restart_exam(Instant::now());
+                }
             });
         } else if let Some(action) = action {
             self.apply_review(action);
@@ -656,6 +697,7 @@ impl ExamForgeApp {
 
 impl eframe::App for ExamForgeApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.guard_close(ui.ctx());
         self.screen_ui(ui);
         self.handle_import_files(ui.ctx(), frame);
         self.handle_pdf_dialog(ui.ctx(), frame);
@@ -665,6 +707,9 @@ impl eframe::App for ExamForgeApp {
 impl ExamForgeApp {
     /// Draws the side menu and the current screen.
     fn screen_ui(&mut self, ui: &mut egui::Ui) {
+        let now = Instant::now();
+        self.update_state(|state| state.tick(now));
+
         // The compare screen needs the width for two columns; it has its own
         // way back.
         let compare = match self.state.screen() {
@@ -688,6 +733,11 @@ impl ExamForgeApp {
                 self.crop_ui(ui, id);
                 return;
             }
+            if self.state.screen() == Screen::Exam {
+                // Has its own scroll area, so the time stays in view.
+                self.exam_ui(ui, now);
+                return;
+            }
             egui::ScrollArea::vertical()
                 .id_salt(self.scroll_key())
                 .auto_shrink([false, false])
@@ -699,7 +749,7 @@ impl ExamForgeApp {
                         Screen::Practice => self.practice_ui(ui),
                         Screen::Results => self.results_ui(ui),
                         Screen::Review => self.review_ui(ui),
-                        Screen::CropPicture(_) | Screen::Compare(_) => {}
+                        Screen::CropPicture(_) | Screen::Compare(_) | Screen::Exam => {}
                         Screen::Import => self.import_ui(ui),
                         Screen::Settings => self.settings_ui(ui),
                         Screen::About => about_ui(ui),
@@ -725,6 +775,24 @@ impl ExamForgeApp {
             _ => (0, None),
         }
     }
+}
+
+/// A question with "Yes" and "Cancel". Returns which one was clicked.
+fn confirm_ui(ui: &mut egui::Ui, question: &str) -> Option<bool> {
+    let mut answer = None;
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.add(egui::Label::new(RichText::new(question).strong()).wrap());
+        ui.horizontal(|ui| {
+            if ui.button("Yes").clicked() {
+                answer = Some(true);
+            }
+            if ui.button("Cancel").clicked() {
+                answer = Some(false);
+            }
+        });
+    });
+    answer
 }
 
 fn about_ui(ui: &mut egui::Ui) {
@@ -933,11 +1001,13 @@ mod tests {
     /// or system fonts.
     #[test]
     fn ui_symbols_are_in_default_fonts() {
-        const SOURCES: [(&str, &str); 17] = [
+        const SOURCES: [(&str, &str); 19] = [
             ("ui.rs", include_str!("ui.rs")),
             ("ui/history.rs", include_str!("ui/history.rs")),
             ("history.rs", include_str!("history.rs")),
             ("ui/content.rs", include_str!("ui/content.rs")),
+            ("ui/exam.rs", include_str!("ui/exam.rs")),
+            ("exam_mode.rs", include_str!("exam_mode.rs")),
             ("ui/import.rs", include_str!("ui/import.rs")),
             ("ui/pictures.rs", include_str!("ui/pictures.rs")),
             ("ui/compare.rs", include_str!("ui/compare.rs")),

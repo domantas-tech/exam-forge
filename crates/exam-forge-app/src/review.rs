@@ -10,6 +10,7 @@
 
 use std::collections::BTreeSet;
 
+use crate::history::QuestionChange;
 use crate::practice::{PracticeSession, QuestionResult, Score};
 
 /// One question of an attempt, with what the user did.
@@ -22,6 +23,8 @@ pub struct AnsweredQuestion {
     /// picked, but never checked.
     pub picked: BTreeSet<char>,
     pub result: QuestionResult,
+    /// What happened to the question since a saved attempt.
+    pub change: Option<QuestionChange>,
 }
 
 impl AnsweredQuestion {
@@ -54,6 +57,8 @@ pub struct Attempt {
     pub pass_percent: Option<u8>,
     /// Whether the exam has more than one section.
     pub has_sections: bool,
+    /// Lines shown above the score, such as the time used.
+    pub notes: Vec<String>,
     pub score: Score,
     /// Every question, in the order it was asked.
     pub questions: Vec<AnsweredQuestion>,
@@ -69,6 +74,7 @@ impl Attempt {
                     section: session.section_title_of(i).unwrap_or_default().to_string(),
                     picked: session.selection_of(i)?.clone(),
                     result: session.result(i)?,
+                    change: None,
                 })
             })
             .collect();
@@ -76,6 +82,7 @@ impl Attempt {
             title: session.title().to_string(),
             pass_percent: session.pass_percent(),
             has_sections: session.section_count() > 1,
+            notes: Vec::new(),
             score: session.score(),
             questions,
         }

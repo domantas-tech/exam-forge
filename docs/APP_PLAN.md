@@ -98,7 +98,47 @@ exam mode alike.
   everything was right, the app says so.
 
 Status: built. The screens show a finished attempt and do not need a running
-session, so a saved attempt can use them later.
+session, so saved attempts use them too.
+
+### 7. Exam mode
+"Start exam" on the exam's own page simulates the real exam.
+
+- Only the first section, which is the real exam (TEMPLATE_SPEC §3.3). Other
+  sections stay practice only.
+- Free movement between questions, also through a list of question numbers
+  that shows which ones are answered. Answers can be changed until the end,
+  and nothing shows whether they are right.
+- The remaining time (`time_limit_minutes`) is always visible and stands out
+  in the last 5 minutes. At zero the exam ends by itself and is scored.
+  Without a time limit, the elapsed time is shown instead.
+- "Finish exam" asks first and says how many questions are unanswered.
+  Leaving the exam or closing the app asks first too.
+- The results show points, percent, passed or not passed, the time used and
+  how each question went. Scoring follows TEMPLATE_SPEC §3.7. A question with
+  too few options picked counts as unanswered and earns nothing.
+
+Status: built. An exam cannot be paused.
+
+### 8. History: past attempts per exam
+Every finished practice or exam is saved automatically, so the user can see
+their progress.
+
+- Saved: date, mode, points of the main exam, percent, passed or not, the time
+  used (exam mode only) and, per question, its ID, what was picked and how it
+  went. Leaving without finishing saves nothing, and neither does an attempt
+  without a single answer.
+- The exam's own page lists the attempts, newest first, with the best and the
+  latest result. The library list shows the latest result of each exam.
+- Clicking an attempt opens it in the results and review screens (feature 6).
+- One attempt or all attempts of an exam can be deleted; both ask first.
+  Deleting an exam deletes its attempts. The built-in exam keeps its attempts
+  when an app update changes its text.
+- An attempt keeps the exam text it was taken with, once per version of the
+  text. Old attempts show their questions and score as they were, and the
+  review says when a question was changed or removed since then.
+- If saving fails, the app says so and still shows the results.
+
+Status: built.
 
 ## Proposed (to confirm)
 
@@ -114,16 +154,13 @@ session, so a saved attempt can use them later.
   Limits: scanned (image-only) PDFs have no text to compare against, and
   text inside diagrams can't be checked.
 
-- **More practice modes (extends feature 5):** Exam mode (timed, no
-  feedback until the end, uses `time_limit_minutes` / `pass_percent`) and
-  Review mode (go through answers and explanations).
+- **Review mode (extends feature 5):** go through answers and explanations.
 - **Section choice:** main exam, additional questions, or all; optional
   shuffling of question order (option order stays fixed, because options
   like "i and iv" depend on it).
 - **Results (extends feature 6):** breakdown by learning objective and
   K-level when present.
-- **History:** past attempts per exam, plus "retry only the questions I got
-  wrong".
+- **History (extends feature 8):** "retry only the questions I got wrong".
 - **Library (extends feature 4):** rename and re-import exams.
 
 ## Open technical decisions

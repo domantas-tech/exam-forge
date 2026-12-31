@@ -127,6 +127,11 @@ impl ExamForgeApp {
             };
             ui.label(RichText::new(format!("{what} {} / {total}", place + 1)).strong());
             ui.add_space(8.0);
+            if let Some(change) = item.change {
+                let text = RichText::new(change.message()).color(ui.visuals().warn_fg_color);
+                ui.add(egui::Label::new(text).wrap());
+                ui.add_space(8.0);
+            }
             question::stem(ui, &item.question, &self.pictures);
             question::options(ui, &item.question, &item.picked, true);
             ui.add_space(12.0);
@@ -170,7 +175,7 @@ impl ExamForgeApp {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::library::Library;
     use crate::practice::PracticeSession;
@@ -227,7 +232,7 @@ mod tests {
         texts
     }
 
-    fn texts(app: &mut ExamForgeApp, ctx: &egui::Context) -> Vec<String> {
+    pub(in crate::ui) fn texts(app: &mut ExamForgeApp, ctx: &egui::Context) -> Vec<String> {
         draw(app, ctx, Vec::new()); // sizes settle in the first frame
         draw(app, ctx, Vec::new())
             .into_iter()
@@ -236,7 +241,7 @@ mod tests {
     }
 
     /// Clicks the first text that is exactly `label`.
-    fn click(app: &mut ExamForgeApp, ctx: &egui::Context, label: &str) {
+    pub(in crate::ui) fn click(app: &mut ExamForgeApp, ctx: &egui::Context, label: &str) {
         draw(app, ctx, Vec::new());
         let pos = draw(app, ctx, Vec::new())
             .into_iter()
@@ -254,7 +259,7 @@ mod tests {
         }
     }
 
-    fn has(texts: &[String], wanted: &str) -> bool {
+    pub(in crate::ui) fn has(texts: &[String], wanted: &str) -> bool {
         texts.iter().any(|t| t.contains(wanted))
     }
 
