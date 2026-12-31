@@ -228,7 +228,7 @@ impl PracticeSession {
         &self.selected[self.current]
     }
 
-    /// Options picked for the question at `index`, if there is one.
+    /// Options picked for the question at `index`, checked or not.
     pub fn selection_of(&self, index: usize) -> Option<&BTreeSet<char>> {
         self.selected.get(index)
     }
