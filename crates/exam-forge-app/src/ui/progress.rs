@@ -28,8 +28,10 @@ pub(super) enum UnfinishedEntry {
         place: String,
         notes: Vec<String>,
     },
-    /// There is one, but it cannot be read.
+    /// There is one, but its data is damaged.
     Damaged,
+    /// The database failed, for this reason. The progress may be fine.
+    Unreadable(String),
 }
 
 /// Something the user clicked among the start buttons.
@@ -40,6 +42,8 @@ enum StartAction {
     Start(AttemptMode),
     Confirm(AttemptMode),
     Cancel,
+    /// Look for the unfinished session again.
+    Reload,
 }
 
 impl ExamForgeApp {
@@ -61,7 +65,8 @@ impl ExamForgeApp {
                 },
                 None => UnfinishedEntry::Damaged,
             },
-            Err(_) => UnfinishedEntry::Damaged,
+            Err(err) if err.is_damaged_value() => UnfinishedEntry::Damaged,
+            Err(err) => UnfinishedEntry::Unreadable(err.to_string()),
         };
     }
 
@@ -129,6 +134,16 @@ impl ExamForgeApp {
         true
     }
 
+    /// The user is closing the window. Returns whether it must stay open to
+    /// ask first.
+    pub(super) fn request_close(&mut self, now: Instant) -> bool {
+        if self.progress_error.is_some() {
+            // Perhaps saving works again.
+            self.save_progress(now);
+        }
+        self.state.request_close(self.progress_error.is_none())
+    }
+
     /// Start, or continue, a practice or an exam.
     pub(super) fn start_ui(&mut self, ui: &mut egui::Ui, id: ExamId) {
         let mut action = None;
@@ -140,6 +155,26 @@ impl ExamForgeApp {
                             continued. You can start again below.";
                 let text = RichText::new(text).color(ui.visuals().warn_fg_color);
                 ui.add(egui::Label::new(text).wrap());
+                ui.add_space(4.0);
+            }
+            UnfinishedEntry::Unreadable(error) => {
+                let text = format!(
+                    "You have an unfinished session, but it cannot be read right now: {error}"
+                );
+                let text = RichText::new(text).color(ui.visuals().warn_fg_color);
+                ui.add(egui::Label::new(text).wrap());
+                ui.add_space(4.0);
+                if let Some(new) = self.pending_start {
+                    let question = "Start anyway? Your unfinished session may still be fine, but \
+                                    its answers will be lost.";
+                    match confirm_ui(ui, question) {
+                        Some(true) => action = Some(StartAction::Confirm(new)),
+                        Some(false) => action = Some(StartAction::Cancel),
+                        None => {}
+                    }
+                } else if ui.button(RichText::new("Try again").size(16.0)).clicked() {
+                    action = Some(StartAction::Reload);
+                }
                 ui.add_space(4.0);
             }
             UnfinishedEntry::Ready { mode, place, notes } => {
@@ -206,7 +241,13 @@ impl ExamForgeApp {
 
         match action {
             Some(StartAction::Continue) => self.continue_unfinished(id),
-            Some(StartAction::Start(mode)) if unfinished_mode.is_some() => {
+            Some(StartAction::Reload) => self.load_unfinished(),
+            Some(StartAction::Start(mode))
+                if !matches!(
+                    self.unfinished,
+                    UnfinishedEntry::None | UnfinishedEntry::Damaged
+                ) =>
+            {
                 self.pending_start = Some(mode);
             }
             Some(StartAction::Start(mode) | StartAction::Confirm(mode)) => self.start(id, mode),
@@ -238,14 +279,23 @@ impl ExamForgeApp {
             self.status = Some(message.to_string());
             return;
         };
+        if self.forget_unfinished(id) {
+            self.run_session(session, Duration::ZERO);
+        }
+    }
+
+    /// Deletes the unfinished session, if there is one. Returns false, with
+    /// a status message, if that failed.
+    fn forget_unfinished(&mut self, id: ExamId) -> bool {
         if self.unfinished != UnfinishedEntry::None
             && let Ok(library) = &mut self.library
             && let Err(err) = library.delete_progress(id)
         {
             self.status = Some(err.to_string());
-            return;
+            return false;
         }
-        self.run_session(session, Duration::ZERO);
+        self.unfinished = UnfinishedEntry::None;
+        true
     }
 
     fn continue_unfinished(&mut self, id: ExamId) {
@@ -276,8 +326,34 @@ impl ExamForgeApp {
         });
     }
 
-    /// "Retry" on the results screen.
-    pub(super) fn retry(&mut self) {
+    /// "Retry" on the results screen. Asks first if the finished attempt is
+    /// still kept as unfinished because the history could not be saved.
+    pub(super) fn request_retry(&mut self) {
+        if self.unfinished == UnfinishedEntry::None {
+            self.retry();
+        } else {
+            self.pending_retry = true;
+        }
+    }
+
+    /// The question of [`Self::request_retry`], while it waits for an answer.
+    pub(super) fn retry_confirm_ui(&mut self, ui: &mut egui::Ui) {
+        if !self.pending_retry {
+            return;
+        }
+        let question = "Retry? This attempt is not in your history, and its answers will be lost.";
+        let answer = confirm_ui(ui, question);
+        ui.add_space(8.0);
+        if let Some(answer) = answer {
+            self.pending_retry = false;
+            let id = self.opened.as_ref().map(|o| o.summary.id);
+            if answer && id.is_some_and(|id| self.forget_unfinished(id)) {
+                self.retry();
+            }
+        }
+    }
+
+    fn retry(&mut self) {
         self.progress_error = None;
         self.clock_saved = Duration::ZERO;
         self.update_state(|state: &mut AppState| {
@@ -326,6 +402,9 @@ mod tests {
     fn library(app: &mut ExamForgeApp) -> &mut Library {
         app.library.as_mut().unwrap()
     }
+
+    const BREAK_PROGRESS: &str = "CREATE TRIGGER broken BEFORE INSERT ON progress
+         BEGIN SELECT RAISE(ABORT, 'disk is full'); END;";
 
     /// Starts the app again on the same library, as after a crash: nothing
     /// is done to end the session first.
@@ -519,6 +598,83 @@ mod tests {
     }
 
     #[test]
+    fn progress_survives_a_database_failure() {
+        let (mut app, id, ctx) = app();
+        click(&mut app, &ctx, "Start practice");
+        pick(&mut app, &ctx, 'b');
+        library(&mut app).run_sql_for_test("ALTER TABLE progress RENAME TO hidden");
+        let mut app = restart(app, id);
+        let shown = texts(&mut app, &ctx);
+        assert!(has(&shown, "cannot be read right now"));
+        assert!(!has(&shown, "Continue ("));
+
+        // A fresh start asks first.
+        click(&mut app, &ctx, "Start practice");
+        assert!(has(&texts(&mut app, &ctx), "Start anyway?"));
+        click(&mut app, &ctx, "Cancel");
+        assert_eq!(app.state.screen(), Screen::ExamDetail(id));
+
+        library(&mut app).run_sql_for_test("ALTER TABLE hidden RENAME TO progress");
+        click(&mut app, &ctx, "Try again");
+        click(&mut app, &ctx, "Continue (question 1 of 6)");
+        assert!(app.state.practice().unwrap().has_answers());
+    }
+
+    #[test]
+    fn retry_asks_before_replacing_an_attempt_that_was_not_saved() {
+        let (mut app, id, ctx) = app();
+        library(&mut app).break_attempts_for_test();
+        click(&mut app, &ctx, "Start practice");
+        pick(&mut app, &ctx, 'b');
+        click(&mut app, &ctx, "Check");
+        click(&mut app, &ctx, "End now");
+        click(&mut app, &ctx, "Yes");
+        let shown = texts(&mut app, &ctx);
+        assert!(has(&shown, "could not be saved") && has(&shown, "Your answers are kept"));
+
+        click(&mut app, &ctx, "Retry");
+        assert!(has(&texts(&mut app, &ctx), "answers will be lost"));
+        click(&mut app, &ctx, "Cancel");
+        assert_eq!(app.state.screen(), Screen::Results);
+        assert!(library(&mut app).progress(id).unwrap().is_some());
+
+        // The kept answers can really be continued.
+        click(&mut app, &ctx, "‹ Back to exam");
+        click(&mut app, &ctx, "Continue (question 1 of 6)");
+        assert!(app.state.practice().unwrap().is_correct(0));
+        click(&mut app, &ctx, "End now");
+        click(&mut app, &ctx, "Yes");
+
+        click(&mut app, &ctx, "Retry");
+        click(&mut app, &ctx, "Yes");
+        assert_eq!(app.state.screen(), Screen::Practice);
+        assert!(!app.state.practice().unwrap().has_answers());
+        assert!(library(&mut app).progress(id).unwrap().is_none());
+    }
+
+    #[test]
+    fn closing_an_unsaved_practice_asks_first() {
+        let (mut app, id, ctx) = app();
+        click(&mut app, &ctx, "Start practice");
+        pick(&mut app, &ctx, 'b');
+        assert!(!app.request_close(Instant::now()), "it is saved");
+
+        library(&mut app).run_sql_for_test(BREAK_PROGRESS);
+        pick(&mut app, &ctx, 'a');
+        assert!(app.request_close(Instant::now()));
+        let shown = texts(&mut app, &ctx);
+        assert!(has(&shown, "Close Exam Forge?") && has(&shown, "will be lost"));
+        click(&mut app, &ctx, "Cancel");
+        assert_eq!(app.state.screen(), Screen::Practice);
+
+        // Saving works again, so there is nothing to ask.
+        library(&mut app).run_sql_for_test("DROP TRIGGER broken");
+        assert!(!app.request_close(Instant::now()));
+        let stored = library(&mut app).progress(id).unwrap().unwrap();
+        assert_eq!(stored.progress.answers[0].picked, ['a']);
+    }
+
+    #[test]
     fn a_question_fixed_in_between_is_mentioned() {
         let (mut app, id, ctx) = app();
         click(&mut app, &ctx, "Start practice");
@@ -541,10 +697,7 @@ mod tests {
     #[test]
     fn a_failed_save_is_shown_and_leaving_warns() {
         let (mut app, _, ctx) = app();
-        library(&mut app).run_sql_for_test(
-            "CREATE TRIGGER broken BEFORE INSERT ON progress
-             BEGIN SELECT RAISE(ABORT, 'disk is full'); END;",
-        );
+        library(&mut app).run_sql_for_test(BREAK_PROGRESS);
         click(&mut app, &ctx, "Start exam");
         app.update_state(|state| state.request_navigate(NavItem::About));
         assert!(!app.confirm_leave(Instant::now()), "asks again");

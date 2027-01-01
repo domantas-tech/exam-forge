@@ -333,11 +333,20 @@ mod tests {
             let exam = lib.insert(MINIMAL).unwrap();
             lib.save_progress(exam, MINIMAL, &progress("a")).unwrap();
             lib.run_sql_for_test(damage);
-            assert!(lib.progress(exam).is_err(), "{damage}");
+            let err = lib.progress(exam).unwrap_err();
+            assert!(err.is_damaged_value(), "{damage}: {err}");
             // It can be replaced.
             lib.save_progress(exam, MINIMAL, &progress("b")).unwrap();
             assert!(lib.progress(exam).unwrap().is_some(), "{damage}");
         }
+    }
+
+    #[test]
+    fn a_database_failure_is_not_damaged_progress() {
+        let mut lib = Library::open_in_memory().unwrap();
+        let exam = lib.insert(MINIMAL).unwrap();
+        lib.run_sql_for_test("ALTER TABLE progress RENAME TO hidden");
+        assert!(!lib.progress(exam).unwrap_err().is_damaged_value());
     }
 
     /// Saving happens on the UI thread, so print how long it takes. Run with

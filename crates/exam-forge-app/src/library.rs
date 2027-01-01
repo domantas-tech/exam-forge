@@ -179,6 +179,23 @@ impl fmt::Display for LibraryError {
     }
 }
 
+impl LibraryError {
+    /// Whether a stored value itself is wrong. Any other failure, such as a
+    /// locked database, may go away.
+    pub fn is_damaged_value(&self) -> bool {
+        use rusqlite::Error;
+        matches!(
+            self,
+            LibraryError::Db(
+                Error::FromSqlConversionFailure(..)
+                    | Error::InvalidColumnType(..)
+                    | Error::IntegralValueOutOfRange(..)
+                    | Error::Utf8Error(..)
+            )
+        )
+    }
+}
+
 impl std::error::Error for LibraryError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {

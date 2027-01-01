@@ -66,6 +66,8 @@ pub struct ExamForgeApp {
     unfinished: progress::UnfinishedEntry,
     /// A new session that waits for the user to give up the unfinished one.
     pending_start: Option<AttemptMode>,
+    /// "Retry" waits for the user to give up an attempt that was not saved.
+    pending_retry: bool,
     /// Why the progress of the running session could not be saved.
     progress_error: Option<String>,
     /// The time used in the running exam when it was last saved.
@@ -111,6 +113,7 @@ impl ExamForgeApp {
             history: history::History::default(),
             unfinished: progress::UnfinishedEntry::default(),
             pending_start: None,
+            pending_retry: false,
             progress_error: None,
             clock_saved: Duration::ZERO,
             pending_delete: None,
@@ -173,6 +176,7 @@ impl ExamForgeApp {
             self.pending_delete = None;
             self.history.pending = None;
             self.pending_start = None;
+            self.pending_retry = false;
             // Only the way from the questions to the results ends an
             // attempt; coming back to the results does not.
             if matches!(before, Screen::Practice | Screen::Exam) {
@@ -469,8 +473,12 @@ impl ExamForgeApp {
                      points."
                         .to_string()
                 }
-                // Only an exam asks these.
-                PendingLeave::FinishExam | PendingLeave::CloseApp => return,
+                // Practice only asks this when it could not be saved.
+                PendingLeave::CloseApp => "Close Exam Forge? Your progress could not be saved, \
+                                           so your latest answers will be lost."
+                    .to_string(),
+                // Only an exam asks this.
+                PendingLeave::FinishExam => return,
             };
             match confirm_ui(ui, &question) {
                 Some(true) => action = Some(PracticeAction::ConfirmLeave),
@@ -557,7 +565,10 @@ impl ExamForgeApp {
             PracticeAction::Finish => self.update_state(AppState::finish_practice),
             PracticeAction::EndNow => self.update_state(AppState::request_end_practice),
             PracticeAction::ConfirmLeave => {
-                self.confirm_leave(Instant::now());
+                let closing = self.state.pending_leave() == Some(PendingLeave::CloseApp);
+                if self.confirm_leave(Instant::now()) && closing {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
             }
             PracticeAction::CancelLeave => self.update_state(AppState::cancel_leave),
             PracticeAction::Toggle(letter) => {
@@ -673,10 +684,11 @@ impl ExamForgeApp {
         } else if let Some(id) = back_to_exam {
             self.update_state(|state| state.open_exam(id));
         } else if retry {
-            self.retry();
+            self.request_retry();
         } else if let Some(action) = action {
             self.apply_review(action);
         }
+        self.retry_confirm_ui(ui);
     }
 
     fn settings_ui(&self, ui: &mut egui::Ui) {

@@ -25,9 +25,10 @@ enum ExamAction {
 }
 
 impl ExamForgeApp {
-    /// Keeps the window open while a running exam asks for confirmation.
+    /// Keeps the window open while a running exam, or a practice that could
+    /// not be saved, asks for confirmation.
     pub(super) fn guard_close(&mut self, ctx: &egui::Context) {
-        if ctx.input(|i| i.viewport().close_requested()) && self.state.request_close() {
+        if ctx.input(|i| i.viewport().close_requested()) && self.request_close(Instant::now()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
     }

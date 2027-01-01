@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use eframe::egui::{self, RichText};
 
+use super::progress::UnfinishedEntry;
 use super::{ExamForgeApp, good_color};
 use crate::history::{attempt_line, finished_attempt, result_text, saved_attempt};
 use crate::library::ExamId;
@@ -88,10 +89,16 @@ impl ExamForgeApp {
                 self.load_unfinished();
             }
             Err(err) => {
+                self.refresh();
                 self.load_unfinished();
-                self.status = Some(format!(
-                    "This attempt could not be saved to your history: {err}"
-                ));
+                let mut status = format!("This attempt could not be saved to your history: {err}");
+                if matches!(self.unfinished, UnfinishedEntry::Ready { .. }) {
+                    status.push_str(
+                        "\nYour answers are kept: go back to the exam and click \"Continue\" to \
+                         finish it again.",
+                    );
+                }
+                self.status = Some(status);
             }
         }
     }

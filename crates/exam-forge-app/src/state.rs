@@ -108,7 +108,7 @@ pub enum PendingLeave {
     EndPractice,
     /// Finish the exam before its time is up and show the score.
     FinishExam,
-    /// Close the app during an exam.
+    /// Close the app during an exam, or a practice that is not saved.
     CloseApp,
 }
 
@@ -345,14 +345,21 @@ impl AppState {
         }
     }
 
-    /// The user is closing the window. Returns `true` if a running exam
-    /// needs confirmation first, so the window must stay open.
-    pub fn request_close(&mut self) -> bool {
-        let running = self.exam_running();
-        if running {
+    /// The user is closing the window. Returns `true` if that needs
+    /// confirmation first, so the window must stay open: always during an
+    /// exam, and during practice if its answers are not `saved`.
+    pub fn request_close(&mut self, saved: bool) -> bool {
+        let unsaved_practice = !saved
+            && self.screen == Screen::Practice
+            && self
+                .practice
+                .as_ref()
+                .is_some_and(PracticeSession::has_answers);
+        let ask = self.exam_running() || unsaved_practice;
+        if ask {
             self.pending_leave = Some(PendingLeave::CloseApp);
         }
-        running
+        ask
     }
 
     /// Ends the exam and shows its score.
@@ -730,19 +737,23 @@ mod tests {
     }
 
     #[test]
-    fn closing_the_app_asks_only_during_an_exam() {
+    fn closing_the_app_asks_during_an_exam_or_unsaved_practice() {
         let now = Instant::now();
         let mut state = AppState::default();
-        assert!(!state.request_close());
+        assert!(!state.request_close(false));
         state.start_practice(session());
-        assert!(!state.request_close());
+        assert!(!state.request_close(false), "no answers yet");
+        state.practice_mut().unwrap().toggle('b');
+        assert!(!state.request_close(true));
+        assert!(state.request_close(false));
+        assert_eq!(state.pending_leave(), Some(PendingLeave::CloseApp));
 
         state.start_exam(exam_session(now));
         assert!(state.practice().is_none());
-        assert!(state.request_close());
+        assert!(state.request_close(true));
         assert_eq!(state.pending_leave(), Some(PendingLeave::CloseApp));
         state.confirm_leave(now);
-        assert!(!state.request_close());
+        assert!(!state.request_close(true));
     }
 
     #[test]
