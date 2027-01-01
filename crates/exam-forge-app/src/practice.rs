@@ -12,6 +12,7 @@
 use std::collections::BTreeSet;
 
 use crate::library::ExamId;
+use crate::library::attempts::AttemptMode;
 
 /// How one question went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,6 +134,8 @@ pub struct PracticeSession {
     current: usize,
     selected: Vec<BTreeSet<char>>,
     checked: Vec<bool>,
+    /// Whether these are only questions that went wrong before.
+    mistakes: bool,
 }
 
 impl PracticeSession {
@@ -140,6 +143,30 @@ impl PracticeSession {
     /// Returns `None` if the exam has no questions.
     pub fn new(exam_id: ExamId, exam: &eff::Exam) -> Option<Self> {
         Self::over(exam_id, exam, &exam.sections)
+    }
+
+    /// Starts a session over only the questions with these IDs, in file
+    /// order, to practise mistakes. Without a pass mark, because it is not
+    /// the whole exam. IDs that are not in the exam are skipped; returns
+    /// `None` if none is left.
+    pub fn mistakes(exam_id: ExamId, exam: &eff::Exam, ids: &[String]) -> Option<Self> {
+        let mut sections = exam.sections.clone();
+        for section in &mut sections {
+            section.questions.retain(|q| ids.contains(&q.id));
+        }
+        let mut session = Self::over(exam_id, exam, &sections)?;
+        session.pass_percent = None;
+        session.mistakes = true;
+        Some(session)
+    }
+
+    /// Practice, or practising mistakes.
+    pub fn mode(&self) -> AttemptMode {
+        if self.mistakes {
+            AttemptMode::Mistakes
+        } else {
+            AttemptMode::Practice
+        }
     }
 
     /// Starts a session over the first section only, which is the "real"
@@ -171,6 +198,7 @@ impl PracticeSession {
             current: 0,
             selected: vec![BTreeSet::new(); len],
             checked: vec![false; len],
+            mistakes: false,
         })
     }
 

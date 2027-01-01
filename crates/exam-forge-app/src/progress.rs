@@ -35,6 +35,15 @@ pub struct Unfinished {
     pub removed: usize,
 }
 
+/// Why an unfinished session cannot be continued.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CannotResume {
+    /// The stored progress makes no sense.
+    Damaged,
+    /// None of its questions is in the exam any more.
+    NothingLeft,
+}
+
 /// How far `session` got.
 pub fn snapshot(session: &PracticeSession, mode: AttemptMode, used: Option<Duration>) -> Progress {
     let answers = (0..session.len())
@@ -54,9 +63,13 @@ pub fn snapshot(session: &PracticeSession, mode: AttemptMode, used: Option<Durat
     }
 }
 
-/// Rebuilds an unfinished session; an exam's clock goes on at `now`. `None`
-/// if the stored progress makes no sense or nothing is left to continue.
-pub fn resume(stored: &StoredProgress, exam: &StoredExam, now: Instant) -> Option<Unfinished> {
+/// Rebuilds an unfinished session; an exam's clock goes on at `now`.
+pub fn resume(
+    stored: &StoredProgress,
+    exam: &StoredExam,
+    now: Instant,
+) -> Result<Unfinished, CannotResume> {
+    use CannotResume::{Damaged, NothingLeft};
     let progress = &stored.progress;
     let id: ExamId = exam.summary.id;
     // The text is only read again if it was changed.
@@ -64,30 +77,44 @@ pub fn resume(stored: &StoredProgress, exam: &StoredExam, now: Instant) -> Optio
     let then = if stored.eff_text == exam.text {
         &exam.exam
     } else {
-        old_exam = eff::parse_eff(&stored.eff_text).exam?;
+        old_exam = eff::parse_eff(&stored.eff_text).exam.ok_or(Damaged)?;
         &old_exam
     };
     let then: HashMap<&str, &Question> = then.questions().map(|q| (q.id.as_str(), q)).collect();
 
+    let used = match progress.mode {
+        AttemptMode::Practice | AttemptMode::Mistakes => Duration::ZERO,
+        AttemptMode::Exam => progress.used.ok_or(Damaged)?,
+    };
+    if progress.position >= progress.answers.len() {
+        return Err(Damaged);
+    }
+    for answer in &progress.answers {
+        let question = then.get(answer.question_id.as_str()).ok_or(Damaged)?;
+        // An exam locks nothing before its end.
+        let locked = answer.checked && progress.mode == AttemptMode::Exam;
+        if locked || !session_allows(question, answer) {
+            return Err(Damaged);
+        }
+    }
+
     // A new mode needs its own set of questions here.
     let mut session = match progress.mode {
-        AttemptMode::Practice => PracticeSession::new(id, &exam.exam)?,
-        AttemptMode::Exam => PracticeSession::first_section(id, &exam.exam)?,
-    };
+        AttemptMode::Practice => PracticeSession::new(id, &exam.exam),
+        AttemptMode::Exam => PracticeSession::first_section(id, &exam.exam),
+        AttemptMode::Mistakes => {
+            let asked = progress.answers.iter().map(|a| a.question_id.clone());
+            PracticeSession::mistakes(id, &exam.exam, &asked.collect::<Vec<_>>())
+        }
+    }
+    .ok_or(NothingLeft)?;
     let now_at: HashMap<String, usize> = (0..session.len())
         .filter_map(|i| Some((session.question(i)?.id.clone(), i)))
         .collect();
 
     let (mut cleared, mut removed) = (0, 0);
     for answer in &progress.answers {
-        // An exam locks nothing before its end.
-        if answer.checked && progress.mode == AttemptMode::Exam {
-            return None;
-        }
-        let question = then.get(answer.question_id.as_str())?;
-        if !session_allows(question, answer) {
-            return None;
-        }
+        let question = then.get(answer.question_id.as_str()).ok_or(Damaged)?;
         if answer.picked.is_empty() {
             continue;
         }
@@ -101,10 +128,7 @@ pub fn resume(stored: &StoredProgress, exam: &StoredExam, now: Instant) -> Optio
     // The question the user was on. If it is gone, the next one that is
     // still there, or else the last one before it.
     let place = |answer: &ProgressAnswer| now_at.get(&answer.question_id).copied();
-    let (before, after) = progress.answers.split_at_checked(progress.position)?;
-    if after.is_empty() {
-        return None;
-    }
+    let (before, after) = progress.answers.split_at(progress.position);
     let position = after
         .iter()
         .find_map(place)
@@ -112,15 +136,10 @@ pub fn resume(stored: &StoredProgress, exam: &StoredExam, now: Instant) -> Optio
     session.go_to(position.unwrap_or(0));
 
     let session = match progress.mode {
-        AttemptMode::Practice => Session::Practice(session),
-        AttemptMode::Exam => Session::Exam(ExamSession::resumed(
-            session,
-            &exam.exam,
-            progress.used?,
-            now,
-        )),
+        AttemptMode::Practice | AttemptMode::Mistakes => Session::Practice(session),
+        AttemptMode::Exam => Session::Exam(ExamSession::resumed(session, &exam.exam, used, now)),
     };
-    Some(Unfinished {
+    Ok(Unfinished {
         session,
         cleared,
         removed,
@@ -141,9 +160,20 @@ fn session_allows(question: &Question, answer: &ProgressAnswer) -> bool {
 
 impl Unfinished {
     pub fn mode(&self) -> AttemptMode {
-        match self.session {
-            Session::Practice(_) => AttemptMode::Practice,
+        match &self.session {
+            Session::Practice(session) => session.mode(),
             Session::Exam(_) => AttemptMode::Exam,
+        }
+    }
+
+    /// The IDs of its questions, in order.
+    pub fn question_ids(&self) -> Vec<String> {
+        match &self.session {
+            Session::Practice(session) => (0..session.len())
+                .filter_map(|i| Some(session.question(i)?.id.clone()))
+                .collect(),
+            // An exam always asks the whole first section.
+            Session::Exam(_) => Vec::new(),
         }
     }
 
@@ -161,7 +191,12 @@ impl Unfinished {
     pub fn notes(&self, now: Instant) -> Vec<String> {
         let mut notes = Vec::new();
         notes.push(match &self.session {
-            Session::Practice(_) => "You have an unfinished practice.".to_string(),
+            Session::Practice(session) => match session.mode() {
+                AttemptMode::Mistakes => {
+                    "You have an unfinished practice of your mistakes.".to_string()
+                }
+                _ => "You have an unfinished practice.".to_string(),
+            },
             Session::Exam(exam) => {
                 format!("You have an unfinished exam. {}", paused_text(exam, now))
             }
@@ -388,12 +423,70 @@ mod tests {
     }
 
     #[test]
+    fn mistakes_continue_with_exactly_their_own_questions() {
+        let exam = stored_exam(&ctfl());
+        let ids = ["6", "23", "29"].map(String::from);
+        let mut session = PracticeSession::mistakes(exam.summary.id, &exam.exam, &ids).unwrap();
+        answer(&mut session, 0, "ae", true);
+        answer(&mut session, 1, "a", true);
+        session.go_to(2);
+        let mut stored = StoredProgress {
+            progress: snapshot(&session, session.mode(), None),
+            eff_text: exam.text.clone(),
+        };
+
+        let unfinished = resume(&stored, &exam, Instant::now()).unwrap();
+        assert_eq!(unfinished.mode(), AttemptMode::Mistakes);
+        assert_eq!(unfinished.place(), "question 3 of 3");
+        let continued = practice(&unfinished);
+        assert_eq!(continued.pass_percent(), None);
+        assert!(continued.is_correct(0));
+        assert_eq!(continued.result(1), Some(QuestionResult::Incorrect));
+        assert_eq!(snapshot(continued, continued.mode(), None), stored.progress);
+
+        // A changed question keeps its place, without its answer.
+        let start = exam.text.find("@question 23\n").unwrap();
+        let stem = start + exam.text[start..].find("@stem\n").unwrap() + "@stem\n".len();
+        let mut changed = exam.text.clone();
+        changed.insert_str(stem, "Fixed. ");
+        let changed = stored_exam(&changed);
+        let unfinished = resume(&stored, &changed, Instant::now()).unwrap();
+        assert_eq!((unfinished.cleared, unfinished.removed), (1, 0));
+        assert_eq!(unfinished.place(), "question 3 of 3");
+
+        // A removed question is skipped.
+        let shorter = stored_exam(&without(&exam.text, "23"));
+        let unfinished = resume(&stored, &shorter, Instant::now()).unwrap();
+        assert_eq!((unfinished.cleared, unfinished.removed), (0, 1));
+        assert_eq!(unfinished.place(), "question 2 of 2");
+
+        // All of them are gone.
+        let mut text = exam.text.clone();
+        for id in &ids {
+            text = without(&text, id);
+        }
+        let why = resume(&stored, &stored_exam(&text), Instant::now()).unwrap_err();
+        assert_eq!(why, CannotResume::NothingLeft);
+
+        // Damaged data is told apart from that.
+        stored.progress.answers.clear();
+        let why = resume(&stored, &exam, Instant::now()).unwrap_err();
+        assert_eq!(why, CannotResume::Damaged);
+    }
+
+    #[test]
     fn progress_that_makes_no_sense_is_refused() {
         let exam = stored_exam(CTFL);
         let refused = |damage: &dyn Fn(&mut StoredProgress)| {
             let mut stored = practised(&exam);
             damage(&mut stored);
-            resume(&stored, &exam, Instant::now()).is_none()
+            match resume(&stored, &exam, Instant::now()) {
+                Ok(_) => false,
+                Err(why) => {
+                    assert_eq!(why, CannotResume::Damaged);
+                    true
+                }
+            }
         };
         assert!(!refused(&|_| {}));
         assert!(refused(&|s| s.eff_text = "not an exam".to_string()));

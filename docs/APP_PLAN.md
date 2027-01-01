@@ -129,6 +129,8 @@ their progress.
   9), and neither does an attempt without a single answer.
 - The exam's own page lists the attempts, newest first, with the best and the
   latest result. The library list shows the latest result of each exam.
+  Practising mistakes (feature 10) is listed but is never the best or latest
+  result.
 - Clicking an attempt opens it in the results and review screens (feature 6).
 - One attempt or all attempts of an exam can be deleted; both ask first.
   Deleting an exam deletes its attempts. The built-in exam keeps its attempts
@@ -151,16 +153,34 @@ The user can stop in the middle of a practice or exam and continue later.
   progress".
 - Continuing brings back the mode, the position, every picked option and which
   questions were checked. The clock of an exam stands still in between.
-- "Start again", or starting the other mode, asks first, because the old
-  progress is lost.
+- "Start again", or starting another mode, asks first, because the old
+  progress is lost. So does "Retry" when the finished attempt could not be
+  saved to the history.
 - If a question was changed in the meantime, only its answer is cleared.
-  Removed questions are skipped. Progress that cannot be read offers a fresh
-  start.
+  Removed questions are skipped. Damaged progress offers a fresh start.
+  If the library only fails for the moment, the app offers to try again and
+  asks before replacing anything.
 - Finishing removes the unfinished session and adds one attempt to the history,
   both or neither.
 
-Status: built for practice and exam mode. "Retry only the questions I got
-wrong" does not exist yet; when it is built, it must be continued the same way.
+Status: built for practice, exam mode and practising mistakes.
+
+### 10. Practise my mistakes
+Practise only the questions that went wrong.
+
+- On the results screen, also for an old attempt: the wrong and unanswered
+  questions of that attempt.
+- On the exam's page: every question whose most recent answer, over all saved
+  attempts, was wrong. Unanswered questions do not count here. A right answer
+  removes a question from the list, and a wrong one brings it back. The list is
+  worked out from the history, not stored.
+- It works like practice and shows the questions' original numbers. Without
+  mistakes, the button is not clickable and says why.
+- The results show how many mistakes were fixed, without passed or not passed.
+  The attempt is saved in the history as "Mistakes".
+- Questions that are no longer in the exam are skipped.
+
+Status: built.
 
 ## Proposed (to confirm)
 
@@ -182,7 +202,6 @@ wrong" does not exist yet; when it is built, it must be continued the same way.
   like "i and iv" depend on it).
 - **Results (extends feature 6):** breakdown by learning objective and
   K-level when present.
-- **History (extends feature 8):** "retry only the questions I got wrong".
 - **Library (extends feature 4):** rename and re-import exams.
 
 ## Open technical decisions

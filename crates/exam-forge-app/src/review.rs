@@ -11,6 +11,7 @@
 use std::collections::BTreeSet;
 
 use crate::history::QuestionChange;
+use crate::library::attempts::AttemptMode;
 use crate::practice::{PracticeSession, QuestionResult, Score};
 
 /// One question of an attempt, with what the user did.
@@ -55,6 +56,8 @@ pub struct Attempt {
     /// Title of the exam.
     pub title: String,
     pub pass_percent: Option<u8>,
+    /// Whether only questions that went wrong before were asked.
+    pub mistakes: bool,
     /// Whether the exam has more than one section.
     pub has_sections: bool,
     /// Lines shown above the score, such as the time used.
@@ -81,11 +84,23 @@ impl Attempt {
         Attempt {
             title: session.title().to_string(),
             pass_percent: session.pass_percent(),
+            mistakes: session.mode() == AttemptMode::Mistakes,
             has_sections: session.section_count() > 1,
             notes: Vec::new(),
             score: session.score(),
             questions,
         }
+    }
+
+    /// IDs of the wrong and unanswered questions that are still in `exam`.
+    pub fn missed_in(&self, exam: &eff::Exam) -> Vec<String> {
+        self.questions
+            .iter()
+            .filter(|q| q.result != QuestionResult::Correct)
+            .map(|q| &q.question.id)
+            .filter(|id| exam.questions().any(|q| q.id == **id))
+            .cloned()
+            .collect()
     }
 
     /// Whether every question was answered correctly.

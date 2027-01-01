@@ -34,10 +34,16 @@ pub fn finished_attempt(
             })
         })
         .collect();
+    let counted = if mode.is_exam_result() {
+        score.main.tally
+    } else {
+        // Mistakes can come from any section.
+        score.overall
+    };
     Some(NewAttempt {
         mode,
-        earned_points: score.main.tally.earned_points,
-        total_points: score.main.tally.total_points,
+        earned_points: counted.earned_points,
+        total_points: counted.total_points,
         passed: score.passed,
         seconds_used,
         answers,
@@ -81,8 +87,10 @@ pub fn saved_attempt(stored: &StoredAttempt, now: &Exam) -> Result<Attempt, Stri
         .zip(tallies)
         .map(|(title, tally)| SectionScore { title, tally });
     let mut main = scores.next().ok_or_else(damaged)?;
-    main.tally.earned_points = summary.earned_points;
-    main.tally.total_points = summary.total_points;
+    if summary.mode.is_exam_result() {
+        main.tally.earned_points = summary.earned_points;
+        main.tally.total_points = summary.total_points;
+    }
 
     let mut notes = vec![format!("{} on {}", summary.mode.label(), summary.finished)];
     if let Some(seconds) = summary.seconds_used {
@@ -99,8 +107,9 @@ pub fn saved_attempt(stored: &StoredAttempt, now: &Exam) -> Result<Attempt, Stri
     }
     Ok(Attempt {
         title: then.title.clone(),
-        pass_percent: then.pass_percent,
-        has_sections: summary.mode == AttemptMode::Practice && then.sections.len() > 1,
+        pass_percent: then.pass_percent.filter(|_| summary.mode.is_exam_result()),
+        mistakes: summary.mode == AttemptMode::Mistakes,
+        has_sections: summary.mode != AttemptMode::Exam && then.sections.len() > 1,
         notes,
         score: Score {
             main,
@@ -247,13 +256,22 @@ mod tests {
     #[test]
     fn a_saved_attempt_shows_the_same_as_the_finished_one() {
         let now = exam(CTFL);
-        let mut session = PracticeSession::new(1, &now).unwrap();
+        saved_shows_the_same(PracticeSession::new(1, &now).unwrap(), "Practice");
+        let ids: Vec<String> = now.questions().skip(2).map(|q| q.id.clone()).collect();
+        saved_shows_the_same(
+            PracticeSession::mistakes(1, &now, &ids).unwrap(),
+            "Mistakes",
+        );
+    }
+
+    fn saved_shows_the_same(mut session: PracticeSession, mode: &str) {
+        let now = exam(CTFL);
         for letters in ["b", "ab", "", "d", "a", "b"] {
             letters.chars().for_each(|c| session.toggle(c));
             session.check();
             session.go_next();
         }
-        let new = finished_attempt(&session, AttemptMode::Practice, None).unwrap();
+        let new = finished_attempt(&session, session.mode(), None).unwrap();
         let stored = StoredAttempt {
             summary: AttemptSummary {
                 id: 1,
@@ -269,7 +287,7 @@ mod tests {
             answers: new.answers,
         };
         let mut shown = saved_attempt(&stored, &now).unwrap();
-        assert_eq!(shown.notes, ["Practice on 2027-01-31 18:05"]);
+        assert_eq!(shown.notes, [format!("{mode} on 2027-01-31 18:05")]);
         shown.notes.clear();
         assert_eq!(shown, Attempt::from_session(&session));
 

@@ -21,7 +21,8 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Color32, RichText};
 
 use crate::import::ImportState;
-use crate::library::attempts::{AttemptMode, AttemptSummary};
+use crate::library::attempts::AttemptMode;
+use crate::library::attempts::AttemptSummary;
 use crate::library::{DamagedExam, ExamId, ExamSummary, Library, StoredExam};
 use crate::practice::{self, Tally};
 use crate::state::{APP_NAME, APP_TAGLINE, APP_VERSION, AppState, NavItem, PendingLeave, Screen};
@@ -65,7 +66,7 @@ pub struct ExamForgeApp {
     /// The unfinished session of the opened exam.
     unfinished: progress::UnfinishedEntry,
     /// A new session that waits for the user to give up the unfinished one.
-    pending_start: Option<AttemptMode>,
+    pending_start: Option<progress::StartRequest>,
     /// "Retry" waits for the user to give up an attempt that was not saved.
     pending_retry: bool,
     /// Why the progress of the running session could not be saved.
@@ -495,7 +496,13 @@ impl ExamForgeApp {
         ui.horizontal(|ui| {
             ui.label(RichText::new(session.title()).weak());
         });
-        ui.label(RichText::new(format!("Question {} / {}", index + 1, total)).strong());
+        let place = if session.mode() == AttemptMode::Mistakes {
+            // The number in the exam, next to the place in this practice.
+            format!("Mistake {} / {total} · Question {}", index + 1, question.id)
+        } else {
+            format!("Question {} / {total}", index + 1)
+        };
+        ui.label(RichText::new(place).strong());
         let progress = (index + 1) as f32 / total as f32;
         ui.add(egui::ProgressBar::new(progress).desired_height(6.0));
         ui.add_space(8.0);
@@ -607,8 +614,6 @@ impl ExamForgeApp {
         };
         let attempt = review.attempt();
         let score = &attempt.score;
-        let good = good_color(ui);
-        let bad = ui.visuals().error_fg_color;
 
         ui.heading("Results");
         ui.label(RichText::new(&attempt.title).weak());
@@ -622,40 +627,10 @@ impl ExamForgeApp {
             ui.label(note);
         }
 
-        // The pass mark applies to the first section only (TEMPLATE_SPEC
-        // §3.3), so the verdict sits next to that section's score.
-        let main = tally_line("Main exam", &score.main.tally);
-        let (main_text, color) = match score.passed {
-            Some(true) => (format!("{main} — Passed"), Some(good)),
-            Some(false) => (format!("{main} — Not passed"), Some(bad)),
-            None => (main, None),
-        };
-        let mut main_text = RichText::new(main_text).size(22.0).strong();
-        if let Some(color) = color {
-            main_text = main_text.color(color);
-        }
-        ui.add(egui::Label::new(main_text).wrap());
-        match (score.passed, attempt.pass_percent) {
-            (Some(_), Some(pass)) => {
-                ui.weak(format!(
-                    "Pass mark {pass}%, applied to \"{}\" only.",
-                    score.main.title
-                ));
-            }
-            (None, Some(_)) => {
-                ui.weak("The pass mark cannot be applied: the main exam has no questions.");
-            }
-            _ => {
-                ui.weak("This exam has no pass mark.");
-            }
-        }
-
-        if !score.additional.is_empty() {
-            ui.add_space(8.0);
-            for section in &score.additional {
-                ui.label(tally_line(&section.title, &section.tally));
-            }
-            ui.label(RichText::new(tally_line("Overall", &score.overall)).strong());
+        if attempt.mistakes {
+            mistakes_result_ui(ui, &score.overall);
+        } else {
+            exam_result_ui(ui, attempt);
         }
         ui.label(format!(
             "{} of {} questions correct, {} answered.",
@@ -666,6 +641,23 @@ impl ExamForgeApp {
         let action = review::question_list(ui, review);
 
         ui.add_space(16.0);
+        let missed = self
+            .opened
+            .as_ref()
+            .map(|opened| attempt.missed_in(&opened.exam));
+        let all_correct = attempt.all_correct();
+        let mut practise_missed = None;
+        if let Some(missed) = missed {
+            let reason = if all_correct {
+                "Nothing to practise: you got every question right."
+            } else {
+                "The questions you missed are no longer in the exam."
+            };
+            if progress::mistakes_button(ui, missed.len(), reason) {
+                practise_missed = Some(missed);
+            }
+            ui.add_space(4.0);
+        }
         let mut back = false;
         let mut back_to_exam = None;
         let mut retry = false;
@@ -687,8 +679,11 @@ impl ExamForgeApp {
             self.request_retry();
         } else if let Some(action) = action {
             self.apply_review(action);
+        } else if let Some(missed) = practise_missed {
+            self.request_mistakes(missed);
         }
         self.retry_confirm_ui(ui);
+        self.start_confirm_ui(ui);
     }
 
     fn settings_ui(&self, ui: &mut egui::Ui) {
@@ -843,6 +838,61 @@ fn storage_error_ui(ui: &mut egui::Ui, message: &str) {
     ui.colored_label(ui.visuals().error_fg_color, message);
     ui.add_space(8.0);
     ui.label("Check that your user data folder exists and is writable, then restart Exam Forge.");
+}
+
+/// How many mistakes were fixed. There is no verdict, because it is not the
+/// whole exam.
+fn mistakes_result_ui(ui: &mut egui::Ui, tally: &Tally) {
+    let text = format!(
+        "You fixed {} of {} {}",
+        tally.correct,
+        tally.total,
+        plural(tally.total, "mistake")
+    );
+    ui.add(egui::Label::new(RichText::new(text).size(22.0).strong()).wrap());
+    ui.weak("This is not the whole exam, so there is no pass or fail.");
+}
+
+/// The points and the verdict.
+fn exam_result_ui(ui: &mut egui::Ui, attempt: &crate::review::Attempt) {
+    let score = &attempt.score;
+    let good = good_color(ui);
+    let bad = ui.visuals().error_fg_color;
+    // The pass mark applies to the first section only (TEMPLATE_SPEC
+    // §3.3), so the verdict sits next to that section's score.
+    let main = tally_line("Main exam", &score.main.tally);
+    let (main_text, color) = match score.passed {
+        Some(true) => (format!("{main} — Passed"), Some(good)),
+        Some(false) => (format!("{main} — Not passed"), Some(bad)),
+        None => (main, None),
+    };
+    let mut main_text = RichText::new(main_text).size(22.0).strong();
+    if let Some(color) = color {
+        main_text = main_text.color(color);
+    }
+    ui.add(egui::Label::new(main_text).wrap());
+    match (score.passed, attempt.pass_percent) {
+        (Some(_), Some(pass)) => {
+            ui.weak(format!(
+                "Pass mark {pass}%, applied to \"{}\" only.",
+                score.main.title
+            ));
+        }
+        (None, Some(_)) => {
+            ui.weak("The pass mark cannot be applied: the main exam has no questions.");
+        }
+        _ => {
+            ui.weak("This exam has no pass mark.");
+        }
+    }
+
+    if !score.additional.is_empty() {
+        ui.add_space(8.0);
+        for section in &score.additional {
+            ui.label(tally_line(&section.title, &section.tally));
+        }
+        ui.label(RichText::new(tally_line("Overall", &score.overall)).strong());
+    }
 }
 
 /// "Delete" for one exam, or the inline "Delete this exam?" confirmation
