@@ -27,6 +27,9 @@ pub(super) enum PendingDelete {
 pub(super) struct History {
     /// Newest first.
     pub(super) attempts: Vec<AttemptSummary>,
+    /// IDs of the questions of the exam that were last answered wrong, in
+    /// file order.
+    pub(super) mistakes: Vec<String>,
     /// Why the attempts could not be read or deleted.
     error: Option<String>,
     pub(super) pending: Option<PendingDelete>,
@@ -52,6 +55,18 @@ impl ExamForgeApp {
             match library.attempts(id) {
                 Ok(attempts) => self.history.attempts = attempts,
                 Err(err) => self.history.error = Some(err.to_string()),
+            }
+            match (library.mistakes(id), &self.opened) {
+                (Ok(mistakes), Some(opened)) if opened.summary.id == id => {
+                    self.history.mistakes = opened
+                        .exam
+                        .questions()
+                        .filter(|q| mistakes.contains(&q.id))
+                        .map(|q| q.id.clone())
+                        .collect();
+                }
+                (Ok(_), _) => {}
+                (Err(err), _) => self.history.error = Some(err.to_string()),
             }
         }
     }
@@ -110,7 +125,7 @@ impl ExamForgeApp {
             return None;
         }
         if let Some(session) = self.state.practice() {
-            return Some((session, AttemptMode::Practice, None));
+            return Some((session, session.mode(), None));
         }
         let exam = self.state.exam()?;
         let seconds = exam.elapsed(Instant::now()).as_secs();
@@ -126,11 +141,13 @@ impl ExamForgeApp {
         if let Some(error) = &history.error {
             ui.colored_label(ui.visuals().warn_fg_color, error);
         }
-        if let (Some(best), Some(latest)) =
-            (best_attempt(&history.attempts), history.attempts.first())
-        {
+        let mut results = history.attempts.iter();
+        let latest = results.find(|attempt| attempt.mode.is_exam_result());
+        if let (Some(best), Some(latest)) = (best_attempt(&history.attempts), latest) {
             ui.label(format!("Best result: {}", result_text(best)));
             ui.label(format!("Latest result: {}", result_text(latest)));
+        }
+        if !history.attempts.is_empty() {
             ui.weak("Click an attempt to look at its answers.");
         } else if history.error.is_none() {
             ui.weak("No attempts yet. Every practice or exam you finish is saved here.");

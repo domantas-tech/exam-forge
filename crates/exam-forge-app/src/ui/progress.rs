@@ -10,7 +10,7 @@ use crate::exam_mode::ExamSession;
 use crate::library::ExamId;
 use crate::library::attempts::AttemptMode;
 use crate::practice::PracticeSession;
-use crate::progress::{Session, resume, snapshot};
+use crate::progress::{CannotResume, Session, resume, snapshot};
 use crate::state::{AppState, PendingLeave, Screen};
 
 /// During an exam the used time is also saved this often without any click,
@@ -23,7 +23,8 @@ pub(super) enum UnfinishedEntry {
     #[default]
     None,
     Ready {
-        mode: AttemptMode,
+        /// What "Start again" starts.
+        again: StartRequest,
         /// "question 12 of 40".
         place: String,
         notes: Vec<String>,
@@ -32,16 +33,35 @@ pub(super) enum UnfinishedEntry {
     Damaged,
     /// The database failed, for this reason. The progress may be fine.
     Unreadable(String),
+    /// None of its questions is in the exam any more.
+    NothingLeft,
+}
+
+/// A new session the user wants to start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum StartRequest {
+    Practice,
+    Exam,
+    /// Practise the questions with these IDs.
+    Mistakes(Vec<String>),
+}
+
+impl StartRequest {
+    fn mode(&self) -> AttemptMode {
+        match self {
+            StartRequest::Practice => AttemptMode::Practice,
+            StartRequest::Exam => AttemptMode::Exam,
+            StartRequest::Mistakes(_) => AttemptMode::Mistakes,
+        }
+    }
 }
 
 /// Something the user clicked among the start buttons.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum StartAction {
     Continue,
-    /// Start in this mode, or ask first if that loses progress.
-    Start(AttemptMode),
-    Confirm(AttemptMode),
-    Cancel,
+    /// Start this, or ask first if that loses progress.
+    Start(StartRequest),
     /// Look for the unfinished session again.
     Reload,
 }
@@ -58,12 +78,17 @@ impl ExamForgeApp {
         self.unfinished = match library.progress(opened.summary.id) {
             Ok(None) => UnfinishedEntry::None,
             Ok(Some(stored)) => match resume(&stored, opened, now) {
-                Some(unfinished) => UnfinishedEntry::Ready {
-                    mode: unfinished.mode(),
+                Ok(unfinished) => UnfinishedEntry::Ready {
+                    again: match unfinished.mode() {
+                        AttemptMode::Practice => StartRequest::Practice,
+                        AttemptMode::Exam => StartRequest::Exam,
+                        AttemptMode::Mistakes => StartRequest::Mistakes(unfinished.question_ids()),
+                    },
                     place: unfinished.place(),
                     notes: unfinished.notes(now),
                 },
-                None => UnfinishedEntry::Damaged,
+                Err(CannotResume::Damaged) => UnfinishedEntry::Damaged,
+                Err(CannotResume::NothingLeft) => UnfinishedEntry::NothingLeft,
             },
             Err(err) if err.is_damaged_value() => UnfinishedEntry::Damaged,
             Err(err) => UnfinishedEntry::Unreadable(err.to_string()),
@@ -74,10 +99,9 @@ impl ExamForgeApp {
     /// session goes on and shows why.
     pub(super) fn save_progress(&mut self, now: Instant) {
         let (id, progress) = match (self.state.screen(), self.state.practice()) {
-            (Screen::Practice, Some(session)) => (
-                session.exam_id(),
-                snapshot(session, AttemptMode::Practice, None),
-            ),
+            (Screen::Practice, Some(session)) => {
+                (session.exam_id(), snapshot(session, session.mode(), None))
+            }
             (Screen::Exam, _) => match self.state.exam() {
                 Some(exam) => (exam.exam_id(), exam.progress(now)),
                 None => return,
@@ -147,140 +171,184 @@ impl ExamForgeApp {
     /// Start, or continue, a practice or an exam.
     pub(super) fn start_ui(&mut self, ui: &mut egui::Ui, id: ExamId) {
         let mut action = None;
-        let mut unfinished_mode = None;
+        let warn = |ui: &mut egui::Ui, text: &str| {
+            let text = RichText::new(text).color(ui.visuals().warn_fg_color);
+            ui.add(egui::Label::new(text).wrap());
+        };
         match &self.unfinished {
             UnfinishedEntry::None => {}
-            UnfinishedEntry::Damaged => {
-                let text = "The saved progress of this exam cannot be read, so it cannot be \
-                            continued. You can start again below.";
-                let text = RichText::new(text).color(ui.visuals().warn_fg_color);
-                ui.add(egui::Label::new(text).wrap());
-                ui.add_space(4.0);
-            }
-            UnfinishedEntry::Unreadable(error) => {
-                let text = format!(
+            UnfinishedEntry::Damaged => warn(
+                ui,
+                "The saved progress of this exam cannot be read, so it cannot be continued. You \
+                 can start again below.",
+            ),
+            UnfinishedEntry::NothingLeft => warn(
+                ui,
+                "The questions of your unfinished session are no longer in this exam, so it \
+                 cannot be continued. You can start again below.",
+            ),
+            UnfinishedEntry::Unreadable(error) => warn(
+                ui,
+                &format!(
                     "You have an unfinished session, but it cannot be read right now: {error}"
-                );
-                let text = RichText::new(text).color(ui.visuals().warn_fg_color);
-                ui.add(egui::Label::new(text).wrap());
-                ui.add_space(4.0);
-                if let Some(new) = self.pending_start {
-                    let question = "Start anyway? Your unfinished session may still be fine, but \
-                                    its answers will be lost.";
-                    match confirm_ui(ui, question) {
-                        Some(true) => action = Some(StartAction::Confirm(new)),
-                        Some(false) => action = Some(StartAction::Cancel),
-                        None => {}
-                    }
-                } else if ui.button(RichText::new("Try again").size(16.0)).clicked() {
-                    action = Some(StartAction::Reload);
-                }
-                ui.add_space(4.0);
-            }
-            UnfinishedEntry::Ready { mode, place, notes } => {
-                unfinished_mode = Some(*mode);
+                ),
+            ),
+            UnfinishedEntry::Ready { notes, .. } => {
                 for note in notes {
                     ui.add(egui::Label::new(note).wrap());
                 }
-                ui.add_space(4.0);
-                if let Some(new) = self.pending_start {
-                    let question = start_again_text(*mode, new, place);
-                    match confirm_ui(ui, &question) {
-                        Some(true) => action = Some(StartAction::Confirm(new)),
-                        Some(false) => action = Some(StartAction::Cancel),
-                        None => {}
-                    }
-                    ui.add_space(4.0);
-                }
-                ui.add_enabled_ui(self.pending_start.is_none(), |ui| {
+            }
+        }
+        ui.add_space(4.0);
+        self.start_confirm_ui(ui);
+
+        // While a confirmation is open, answer it first.
+        ui.add_enabled_ui(self.pending_start.is_none(), |ui| {
+            let big = |text: &str| RichText::new(text).size(16.0);
+            let mut unfinished_mode = None;
+            match &self.unfinished {
+                UnfinishedEntry::Ready { again, place, .. } => {
+                    unfinished_mode = Some(again.mode());
                     ui.horizontal_wrapped(|ui| {
-                        let text = RichText::new(format!("Continue ({place})")).size(16.0);
-                        if ui.button(text.strong()).clicked() {
+                        let text = big(&format!("Continue ({place})")).strong();
+                        if ui.button(text).clicked() {
                             action = Some(StartAction::Continue);
                         }
                         if ui
-                            .button(RichText::new("Start again").size(16.0))
+                            .button(big("Start again"))
                             .on_hover_text("Begin at the first question, without any answers.")
                             .clicked()
                         {
-                            action = Some(StartAction::Start(*mode));
+                            action = Some(StartAction::Start(again.clone()));
                         }
                     });
-                });
-                ui.add_space(4.0);
+                    ui.add_space(4.0);
+                }
+                UnfinishedEntry::Unreadable(_) => {
+                    if ui.button(big("Try again")).clicked() {
+                        action = Some(StartAction::Reload);
+                    }
+                    ui.add_space(4.0);
+                }
+                _ => {}
             }
-        }
-
-        ui.add_enabled_ui(self.pending_start.is_none(), |ui| {
             ui.horizontal_wrapped(|ui| {
-                for (mode, label, hint) in [
+                for (request, label, hint) in [
                     (
-                        AttemptMode::Practice,
+                        StartRequest::Practice,
                         "Start practice",
                         "Answer one question at a time and check each answer right away.",
                     ),
                     (
-                        AttemptMode::Exam,
+                        StartRequest::Exam,
                         "Start exam",
                         "Like the real exam: only the first section, with its time limit, and \
                          no feedback until the end.",
                     ),
                 ] {
                     // "Start again" already starts the unfinished mode.
-                    if unfinished_mode != Some(mode)
-                        && ui
-                            .button(RichText::new(label).size(16.0))
-                            .on_hover_text(hint)
-                            .clicked()
+                    if unfinished_mode != Some(request.mode())
+                        && ui.button(big(label)).on_hover_text(hint).clicked()
                     {
-                        action = Some(StartAction::Start(mode));
+                        action = Some(StartAction::Start(request));
                     }
                 }
             });
+            ui.add_space(4.0);
+            let mistakes = &self.history.mistakes;
+            let reason = if self.history.attempts.is_empty() {
+                "No mistakes yet: finish a practice or an exam first."
+            } else {
+                "No mistakes left: every question you answered was right the last time."
+            };
+            if mistakes_button(ui, mistakes.len(), reason) {
+                action = Some(StartAction::Start(StartRequest::Mistakes(mistakes.clone())));
+            }
         });
 
         match action {
             Some(StartAction::Continue) => self.continue_unfinished(id),
             Some(StartAction::Reload) => self.load_unfinished(),
-            Some(StartAction::Start(mode))
-                if !matches!(
-                    self.unfinished,
-                    UnfinishedEntry::None | UnfinishedEntry::Damaged
-                ) =>
-            {
-                self.pending_start = Some(mode);
-            }
-            Some(StartAction::Start(mode) | StartAction::Confirm(mode)) => self.start(id, mode),
-            Some(StartAction::Cancel) => self.pending_start = None,
+            Some(StartAction::Start(request)) => self.request_start(request),
             None => {}
         }
     }
 
+    /// "Practise my mistakes" for the questions with these IDs.
+    pub(super) fn request_mistakes(&mut self, ids: Vec<String>) {
+        self.request_start(StartRequest::Mistakes(ids));
+    }
+
+    fn request_start(&mut self, request: StartRequest) {
+        if self.start_question(&request).is_some() {
+            self.pending_start = Some(request);
+        } else {
+            self.start(request);
+        }
+    }
+
+    /// What to ask before starting, if that would lose unfinished work.
+    fn start_question(&self, request: &StartRequest) -> Option<String> {
+        match &self.unfinished {
+            UnfinishedEntry::None | UnfinishedEntry::Damaged | UnfinishedEntry::NothingLeft => None,
+            UnfinishedEntry::Unreadable(_) => Some(
+                "Start anyway? Your unfinished session may still be fine, but its answers will \
+                 be lost."
+                    .to_string(),
+            ),
+            UnfinishedEntry::Ready { again, place, .. } => Some(start_again_text(
+                again.mode(),
+                request.mode(),
+                again == request,
+                place,
+            )),
+        }
+    }
+
+    /// The question of [`Self::start_question`], while it waits for an answer.
+    pub(super) fn start_confirm_ui(&mut self, ui: &mut egui::Ui) {
+        let question = match &self.pending_start {
+            Some(request) => self.start_question(request),
+            None => return,
+        };
+        let answer = question.map_or(Some(false), |question| confirm_ui(ui, &question));
+        ui.add_space(4.0);
+        if answer.is_some()
+            && let Some(request) = self.pending_start.take()
+            && answer == Some(true)
+        {
+            self.start(request);
+        }
+    }
+
     /// Starts a new session. Unfinished work of the exam is lost.
-    fn start(&mut self, id: ExamId, mode: AttemptMode) {
-        self.pending_start = None;
-        let Some(opened) = self.opened.as_ref().filter(|o| o.summary.id == id) else {
+    fn start(&mut self, request: StartRequest) {
+        let Some(opened) = &self.opened else {
             return;
         };
-        let session = match mode {
-            AttemptMode::Practice => PracticeSession::new(id, &opened.exam).map(Session::Practice),
-            AttemptMode::Exam => {
-                ExamSession::new(id, &opened.exam, Instant::now()).map(Session::Exam)
-            }
+        let (id, exam) = (opened.summary.id, &opened.exam);
+        let (session, problem) = match &request {
+            StartRequest::Practice => (
+                PracticeSession::new(id, exam).map(Session::Practice),
+                "This exam has no questions.",
+            ),
+            StartRequest::Exam => (
+                ExamSession::new(id, exam, Instant::now()).map(Session::Exam),
+                "The first section is the real exam, but it has no questions here. You can still \
+                 practise.",
+            ),
+            StartRequest::Mistakes(ids) => (
+                PracticeSession::mistakes(id, exam, ids).map(Session::Practice),
+                "These questions are no longer in the exam.",
+            ),
         };
-        let Some(session) = session else {
-            let message = match mode {
-                AttemptMode::Practice => "This exam has no questions.",
-                AttemptMode::Exam => {
-                    "The first section is the real exam, but it has no questions here. You can \
-                     still practise."
+        match session {
+            None => self.status = Some(problem.to_string()),
+            Some(session) => {
+                if self.forget_unfinished(id) {
+                    self.run_session(session, Duration::ZERO);
                 }
-            };
-            self.status = Some(message.to_string());
-            return;
-        };
-        if self.forget_unfinished(id) {
-            self.run_session(session, Duration::ZERO);
+            }
         }
     }
 
@@ -304,8 +372,8 @@ impl ExamForgeApp {
         };
         let now = Instant::now();
         let stored = library.progress(id).ok().flatten();
-        match stored.and_then(|stored| resume(&stored, opened, now)) {
-            Some(unfinished) => {
+        match stored.map(|stored| resume(&stored, opened, now)) {
+            Some(Ok(unfinished)) => {
                 let used = match &unfinished.session {
                     Session::Practice(_) => Duration::ZERO,
                     Session::Exam(exam) => exam.elapsed(now),
@@ -313,7 +381,7 @@ impl ExamForgeApp {
                 self.run_session(unfinished.session, used);
             }
             // It was readable when the page opened; look again.
-            None => self.load_unfinished(),
+            _ => self.load_unfinished(),
         }
     }
 
@@ -364,12 +432,26 @@ impl ExamForgeApp {
     }
 }
 
-fn start_again_text(old: AttemptMode, new: AttemptMode, place: &str) -> String {
+/// "Practise my mistakes (N)". Without any it is not clickable and says why.
+pub(super) fn mistakes_button(ui: &mut egui::Ui, n: usize, reason: &str) -> bool {
+    let text = RichText::new(format!("Practise my mistakes ({n})")).size(16.0);
+    let clicked = ui
+        .add_enabled(n > 0, egui::Button::new(text))
+        .on_hover_text("Practise only the questions you got wrong.")
+        .clicked();
+    if n == 0 {
+        ui.weak(reason);
+    }
+    clicked
+}
+
+fn start_again_text(old: AttemptMode, new: AttemptMode, same: bool, place: &str) -> String {
     let name = |mode| match mode {
         AttemptMode::Practice => "practice",
         AttemptMode::Exam => "exam",
+        AttemptMode::Mistakes => "practice of your mistakes",
     };
-    let start = if old == new {
+    let start = if same {
         "Start again".to_string()
     } else {
         format!("Start a new {}", name(new))
@@ -672,6 +754,155 @@ mod tests {
         assert!(!app.request_close(Instant::now()));
         let stored = library(&mut app).progress(id).unwrap().unwrap();
         assert_eq!(stored.progress.answers[0].picked, ['a']);
+    }
+
+    /// Practises the whole exam: 5 right, 6 wrong, 14 wrong, the others not
+    /// answered. Ends on the results.
+    fn practise_with_two_mistakes(app: &mut ExamForgeApp, ctx: &egui::Context) {
+        click(app, ctx, "Start practice");
+        for letters in ["b", "ab", "a"] {
+            letters.chars().for_each(|letter| pick(app, ctx, letter));
+            click(app, ctx, "Check");
+            click(app, ctx, "Next ›");
+        }
+        click(app, ctx, "End now");
+        click(app, ctx, "Yes");
+        assert_eq!(app.state.screen(), Screen::Results);
+    }
+
+    fn asked(app: &ExamForgeApp) -> Vec<String> {
+        let session = app.state.practice().unwrap();
+        (0..session.len())
+            .map(|i| session.question(i).unwrap().id.clone())
+            .collect()
+    }
+
+    #[test]
+    fn mistakes_are_continued_and_finished_once() {
+        let (mut app, id, ctx) = app();
+        let shown = texts(&mut app, &ctx);
+        assert!(has(&shown, "Practise my mistakes (0)") && has(&shown, "No mistakes yet"));
+        click(&mut app, &ctx, "Practise my mistakes (0)");
+        assert_eq!(app.state.screen(), Screen::ExamDetail(id), "not clickable");
+
+        practise_with_two_mistakes(&mut app, &ctx);
+        click(&mut app, &ctx, "‹ Back to exam");
+        click(&mut app, &ctx, "Practise my mistakes (2)");
+        assert_eq!(asked(&app), ["6", "14"]);
+        assert!(has(&texts(&mut app, &ctx), "Mistake 1 / 2 · Question 6"));
+        pick(&mut app, &ctx, 'a');
+        pick(&mut app, &ctx, 'e');
+        click(&mut app, &ctx, "Check");
+        click(&mut app, &ctx, "Next ›");
+
+        let mut app = restart(app, id);
+        assert!(app.in_progress.contains(&id));
+        let shown = texts(&mut app, &ctx);
+        assert!(has(&shown, "an unfinished practice of your mistakes"));
+        // Another mode asks first.
+        click(&mut app, &ctx, "Start exam");
+        let shown = texts(&mut app, &ctx);
+        assert!(has(
+            &shown,
+            "unfinished practice of your mistakes (question 2 of 2)"
+        ));
+        click(&mut app, &ctx, "Cancel");
+
+        click(&mut app, &ctx, "Continue (question 2 of 2)");
+        assert_eq!(asked(&app), ["6", "14"]);
+        assert!(app.state.practice().unwrap().is_correct(0));
+        pick(&mut app, &ctx, 'a');
+        click(&mut app, &ctx, "Check");
+        click(&mut app, &ctx, "Finish");
+        let shown = texts(&mut app, &ctx);
+        assert!(has(&shown, "You fixed 1 of 2 mistakes"));
+        assert!(!has(&shown, "Passed") && !has(&shown, "Not passed"));
+
+        // In the history once, but not as a result of the exam.
+        let attempts = library(&mut app).attempts(id).unwrap();
+        assert_eq!(attempts.len(), 2);
+        assert_eq!(attempts[0].mode, AttemptMode::Mistakes);
+        assert_eq!(attempts[0].passed, None);
+        assert_eq!(
+            (attempts[0].earned_points, attempts[0].total_points),
+            (1, 2)
+        );
+        assert_eq!(app.latest[&id].mode, AttemptMode::Practice);
+        assert!(library(&mut app).progress(id).unwrap().is_none());
+        click(&mut app, &ctx, "‹ Back to exam");
+        let shown = texts(&mut app, &ctx);
+        assert!(has(&shown, "Practise my mistakes (1)"));
+        assert!(has(&shown, "· Mistakes · 50% (1 / 2 points)"));
+        assert!(has(&shown, "Latest result: 20% (1 / 5 points)"));
+    }
+
+    #[test]
+    fn start_again_keeps_the_list_of_the_unfinished_mistakes() {
+        let (mut app, id, ctx) = app();
+        practise_with_two_mistakes(&mut app, &ctx);
+        // From the results: unanswered questions count too.
+        click(&mut app, &ctx, "Practise my mistakes (5)");
+        assert_eq!(asked(&app).len(), 5);
+        pick(&mut app, &ctx, 'a');
+        let mut app = restart(app, id);
+        assert!(has(&texts(&mut app, &ctx), "Practise my mistakes (2)"));
+        click(&mut app, &ctx, "Start again");
+        assert!(has(&texts(&mut app, &ctx), "Start again? The answers"));
+        click(&mut app, &ctx, "Yes");
+        assert_eq!(asked(&app).len(), 5);
+        assert!(!app.state.practice().unwrap().has_answers());
+    }
+
+    #[test]
+    fn mistakes_of_an_old_attempt_ask_before_replacing_unfinished_work() {
+        let (mut app, id, ctx) = app();
+        practise_with_two_mistakes(&mut app, &ctx);
+        click(&mut app, &ctx, "‹ Back to exam");
+        click(&mut app, &ctx, "Start practice");
+        pick(&mut app, &ctx, 'b');
+        let mut app = restart(app, id);
+        let old = app.history.attempts[0].id;
+        app.open_attempt(old);
+
+        click(&mut app, &ctx, "Practise my mistakes (5)");
+        assert!(has(&texts(&mut app, &ctx), "will be lost"));
+        click(&mut app, &ctx, "Cancel");
+        assert_eq!(app.state.screen(), Screen::Results);
+        assert!(library(&mut app).progress(id).unwrap().is_some());
+        click(&mut app, &ctx, "Practise my mistakes (5)");
+        click(&mut app, &ctx, "Yes");
+        assert_eq!(app.state.screen(), Screen::Practice);
+        assert_eq!(asked(&app).len(), 5);
+    }
+
+    #[test]
+    fn without_mistakes_the_button_says_why() {
+        let (mut app, _, ctx) = app();
+        click(&mut app, &ctx, "Start practice");
+        for (i, letters) in ["b", "ae", "b", "d", "a", "a"].into_iter().enumerate() {
+            letters
+                .chars()
+                .for_each(|letter| pick(&mut app, &ctx, letter));
+            click(&mut app, &ctx, "Check");
+            click(&mut app, &ctx, if i < 5 { "Next ›" } else { "Finish" });
+        }
+        let shown = texts(&mut app, &ctx);
+        assert!(has(&shown, "Practise my mistakes (0)") && has(&shown, "Nothing to practise"));
+        click(&mut app, &ctx, "‹ Back to exam");
+        assert!(has(&texts(&mut app, &ctx), "No mistakes left"));
+    }
+
+    #[test]
+    fn a_removed_question_is_no_mistake_any_more() {
+        let (mut app, id, ctx) = app();
+        practise_with_two_mistakes(&mut app, &ctx);
+        // Question 6 gets another number, so 6 is gone.
+        let text = CTFL.replace("@question 6\r\n", "@question 6\n");
+        let text = text.replacen("@question 6\n", "@question 600\n", 1);
+        library(&mut app).update_text(id, &text).unwrap();
+        let mut app = restart(app, id);
+        click(&mut app, &ctx, "Practise my mistakes (1)");
+        assert_eq!(asked(&app), ["14"]);
     }
 
     #[test]

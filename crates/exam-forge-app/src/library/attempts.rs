@@ -5,7 +5,7 @@
 //! can still be shown after a question was changed or removed. Attempts
 //! taken with the same text share one copy.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, Row, params, types::Type};
 
@@ -26,6 +26,8 @@ const SUMMARY_COLUMNS: &str = "id, exam_id, \
 pub enum AttemptMode {
     Practice,
     Exam,
+    /// Practice with only the questions that went wrong before.
+    Mistakes,
 }
 
 impl AttemptMode {
@@ -34,6 +36,7 @@ impl AttemptMode {
         match self {
             AttemptMode::Practice => "Practice",
             AttemptMode::Exam => "Exam",
+            AttemptMode::Mistakes => "Mistakes",
         }
     }
 
@@ -42,13 +45,27 @@ impl AttemptMode {
         match self {
             AttemptMode::Practice => "practice",
             AttemptMode::Exam => "exam",
+            AttemptMode::Mistakes => "mistakes",
+        }
+    }
+
+    /// Whether an attempt says how well the user knows the exam. Practising
+    /// mistakes covers only a part of it.
+    pub fn is_exam_result(self) -> bool {
+        match self {
+            AttemptMode::Practice | AttemptMode::Exam => true,
+            AttemptMode::Mistakes => false,
         }
     }
 
     pub(super) fn from_key(key: &str) -> Option<Self> {
-        [AttemptMode::Practice, AttemptMode::Exam]
-            .into_iter()
-            .find(|mode| mode.key() == key)
+        [
+            AttemptMode::Practice,
+            AttemptMode::Exam,
+            AttemptMode::Mistakes,
+        ]
+        .into_iter()
+        .find(|mode| mode.key() == key)
     }
 }
 
@@ -66,7 +83,7 @@ pub struct AttemptAnswer {
 pub struct NewAttempt {
     pub mode: AttemptMode,
     /// Points of the main exam, the part the pass mark applies to
-    /// (TEMPLATE_SPEC §3.3).
+    /// (TEMPLATE_SPEC §3.3). For mistakes, the points of all questions.
     pub earned_points: u64,
     pub total_points: u64,
     /// `None` when there was no pass mark to apply.
@@ -113,7 +130,7 @@ pub struct StoredAttempt {
 }
 
 /// The attempt with the highest share of points; the first one in the list
-/// (the newest) wins a tie.
+/// (the newest) wins a tie. Practising mistakes does not count.
 pub fn best_attempt(attempts: &[AttemptSummary]) -> Option<&AttemptSummary> {
     let better = |a: &AttemptSummary, b: &AttemptSummary| {
         // a.earned / a.total > b.earned / b.total, without rounding.
@@ -122,6 +139,7 @@ pub fn best_attempt(attempts: &[AttemptSummary]) -> Option<&AttemptSummary> {
     };
     attempts
         .iter()
+        .filter(|attempt| attempt.mode.is_exam_result())
         .reduce(|best, next| if better(next, best) { next } else { best })
 }
 
@@ -299,16 +317,48 @@ impl Library {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The newest attempt of every exam that has one.
+    /// The newest attempt of every exam that has one. Practising mistakes
+    /// does not count.
     pub fn latest_attempts(&self) -> Result<HashMap<ExamId, AttemptSummary>, LibraryError> {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {SUMMARY_COLUMNS} FROM attempts ORDER BY finished_at, id"
         ))?;
-        let rows = stmt.query_map([], |row| {
-            let summary = summary_from_row(row)?;
-            Ok((summary.exam_id, summary))
+        let rows = stmt.query_map([], summary_from_row)?;
+        let mut latest = HashMap::new();
+        for summary in rows {
+            let summary = summary?;
+            if summary.mode.is_exam_result() {
+                latest.insert(summary.exam_id, summary);
+            }
+        }
+        Ok(latest)
+    }
+
+    /// IDs of the questions whose most recent answer, over all attempts of
+    /// an exam, was wrong. Leaving a question unanswered changes nothing.
+    pub fn mistakes(&self, exam: ExamId) -> Result<HashSet<String>, LibraryError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT question_id, result FROM attempt_answers \
+             JOIN attempts ON attempts.id = attempt_id \
+             WHERE exam_id = ?1 ORDER BY finished_at, attempts.id",
+        )?;
+        let rows = stmt.query_map(params![exam], |row| {
+            Ok((row.get(0)?, known_word(row, 1, result_from_key)?))
         })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut mistakes = HashSet::new();
+        for row in rows {
+            let (question, result): (String, _) = row?;
+            match result {
+                QuestionResult::Correct => {
+                    mistakes.remove(&question);
+                }
+                QuestionResult::Incorrect => {
+                    mistakes.insert(question);
+                }
+                QuestionResult::Unanswered => {}
+            }
+        }
+        Ok(mistakes)
     }
 
     /// One attempt with its answers, or `None` if it was deleted.
@@ -534,6 +584,64 @@ mod tests {
         assert_ne!(lib.text(builtin).unwrap(), MINIMAL);
         assert_eq!(lib.attempts(builtin).unwrap().len(), 1);
         assert_eq!(lib.attempt(id).unwrap().unwrap().eff_text, MINIMAL);
+    }
+
+    #[test]
+    fn a_mistake_is_a_question_last_answered_wrong() {
+        use QuestionResult::{Correct, Incorrect, Unanswered};
+        let mut lib = Library::open_in_memory().unwrap();
+        let exam = lib.insert(MINIMAL).unwrap();
+        let builtin = lib.list().unwrap().exams[0].id;
+        let mut add = |exam, mode, results: [QuestionResult; 3]| {
+            let answers = ["1", "2", "3"].into_iter().zip(results);
+            let new = NewAttempt {
+                mode,
+                answers: answers
+                    .map(|(id, result)| AttemptAnswer {
+                        question_id: id.to_string(),
+                        picked: Vec::new(),
+                        result,
+                    })
+                    .collect(),
+                ..attempt(0, 3)
+            };
+            lib.add_attempt(exam, MINIMAL, &new).unwrap();
+            let mut mistakes: Vec<_> = lib.mistakes(exam).unwrap().into_iter().collect();
+            mistakes.sort();
+            mistakes.join(" ")
+        };
+        let practice = AttemptMode::Practice;
+        assert_eq!(add(builtin, practice, [Incorrect; 3]), "1 2 3");
+        assert_eq!(add(exam, practice, [Incorrect, Correct, Unanswered]), "1");
+        assert_eq!(
+            add(exam, AttemptMode::Exam, [Unanswered, Incorrect, Correct]),
+            "1 2"
+        );
+        // Fixed, and then wrong again.
+        let fixing = AttemptMode::Mistakes;
+        assert_eq!(add(exam, fixing, [Correct, Correct, Unanswered]), "");
+        assert_eq!(add(exam, practice, [Incorrect, Unanswered, Correct]), "1");
+    }
+
+    #[test]
+    fn practising_mistakes_is_no_result_of_the_exam() {
+        let mut lib = Library::open_in_memory().unwrap();
+        let exam = lib.insert(MINIMAL).unwrap();
+        let fixing = NewAttempt {
+            mode: AttemptMode::Mistakes,
+            ..attempt(3, 3)
+        };
+        lib.add_attempt(exam, MINIMAL, &fixing).unwrap();
+        assert!(lib.latest_attempts().unwrap().is_empty());
+        assert_eq!(best_attempt(&lib.attempts(exam).unwrap()), None);
+
+        let whole = lib.add_attempt(exam, MINIMAL, &attempt(1, 3)).unwrap();
+        lib.add_attempt(exam, MINIMAL, &fixing).unwrap();
+        assert_eq!(lib.latest_attempts().unwrap()[&exam].id, whole);
+        let list = lib.attempts(exam).unwrap();
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0].mode, AttemptMode::Mistakes);
+        assert_eq!(best_attempt(&list).unwrap().id, whole);
     }
 
     #[test]
