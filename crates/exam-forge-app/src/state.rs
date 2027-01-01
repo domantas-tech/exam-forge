@@ -102,7 +102,7 @@ pub enum Screen {
 /// confirm it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PendingLeave {
-    /// Open this side-menu entry. The session's answers are lost.
+    /// Open this side-menu entry. The session can be continued later.
     Navigate(NavItem),
     /// Stop before the last question and show the score.
     EndPractice,
@@ -170,11 +170,9 @@ impl AppState {
 
     /// The user clicked a side-menu entry.
     ///
-    /// During practice, "Library" is already the active entry, so clicking
-    /// it does nothing. Another entry asks for confirmation first when the
-    /// session has answers that would be lost; without answers it opens
-    /// right away. During an exam every entry, "Library" too, asks first,
-    /// because leaving also loses the time already used. On every other
+    /// During practice it asks for confirmation first when the session has
+    /// answers; without answers the entry opens right away. During an exam
+    /// it always asks, because leaving stops the clock. On every other
     /// screen the entry opens right away.
     pub fn request_navigate(&mut self, item: NavItem) {
         if self.exam_running() {
@@ -183,9 +181,6 @@ impl AppState {
         }
         if self.screen != Screen::Practice {
             self.navigate(item);
-            return;
-        }
-        if item == NavItem::Library {
             return;
         }
         if self
@@ -591,14 +586,19 @@ mod tests {
     }
 
     #[test]
-    fn library_entry_during_practice_does_nothing() {
+    fn library_entry_during_practice_asks_like_the_others() {
         let mut state = AppState::default();
         state.start_practice(session());
         state.practice_mut().unwrap().toggle('b');
         state.request_navigate(NavItem::Library);
         assert_eq!(state.screen(), Screen::Practice);
-        assert_eq!(state.pending_leave(), None);
+        assert_eq!(
+            state.pending_leave(),
+            Some(PendingLeave::Navigate(NavItem::Library))
+        );
         assert!(state.practice().unwrap().has_answers());
+        state.confirm_leave(Instant::now());
+        assert_eq!(state.screen(), Screen::Library);
     }
 
     #[test]

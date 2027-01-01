@@ -8,6 +8,7 @@ use eframe::egui::{self, RichText};
 
 use super::{CONTENT_MAX_WIDTH, ExamForgeApp, confirm_ui, plural, question};
 use crate::exam_mode::ExamSession;
+use crate::progress::paused_text;
 use crate::state::{AppState, NavItem, PendingLeave};
 
 /// Highest the list of question numbers gets before it scrolls.
@@ -38,6 +39,11 @@ impl ExamForgeApp {
         // Keeps the clock going, and ends the exam, without any input.
         ui.ctx().request_repaint_after(exam.next_tick(now));
 
+        self.save_clock(now);
+        let Some(exam) = self.state.exam() else {
+            return;
+        };
+
         let mut action = None;
         let pending = self.state.pending_leave();
 
@@ -50,8 +56,10 @@ impl ExamForgeApp {
             });
         });
         ui.add_space(4.0);
+        self.progress_error_ui(ui);
         if let Some(pending) = pending {
-            match confirm_ui(ui, &confirm_text(pending, exam.unanswered())) {
+            let saved = self.progress_error.is_none();
+            match confirm_ui(ui, &confirm_text(pending, exam, saved, now)) {
                 Some(true) => action = Some(ExamAction::Confirm),
                 Some(false) => action = Some(ExamAction::Cancel),
                 None => {}
@@ -75,7 +83,7 @@ impl ExamForgeApp {
                 }
                 if ui
                     .button("Leave exam")
-                    .on_hover_text("Stop without a score.")
+                    .on_hover_text("Stop the clock and continue later.")
                     .clicked()
                 {
                     action = Some(ExamAction::Leave);
@@ -129,19 +137,21 @@ impl ExamForgeApp {
                 if let Some(exam) = self.state.exam_mut() {
                     exam.toggle(letter);
                 }
+                self.save_progress(now);
             }
             Some(ExamAction::GoTo(index)) => {
                 if let Some(exam) = self.state.exam_mut() {
                     exam.go_to(index);
                 }
+                self.save_progress(now);
             }
             Some(ExamAction::Finish) => self.update_state(AppState::request_finish_exam),
             Some(ExamAction::Leave) => {
                 self.update_state(|state| state.request_navigate(NavItem::Library));
             }
             Some(ExamAction::Confirm) => {
-                self.update_state(|state| state.confirm_leave(now));
-                if pending == Some(PendingLeave::CloseApp) {
+                let done = self.confirm_leave(now);
+                if done && pending == Some(PendingLeave::CloseApp) {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
@@ -202,26 +212,41 @@ fn numbers_ui(ui: &mut egui::Ui, exam: &ExamSession) -> Option<usize> {
     clicked
 }
 
-fn confirm_text(pending: PendingLeave, unanswered: usize) -> String {
+/// The question to confirm. `saved` tells whether the progress is safe.
+fn confirm_text(pending: PendingLeave, exam: &ExamSession, saved: bool, now: Instant) -> String {
+    let consequence = || {
+        if saved {
+            format!(
+                "Your answers are saved, so you can continue later. {}",
+                paused_text(exam, now)
+            )
+        } else {
+            "Your progress could not be saved, so your latest answers will be lost.".to_string()
+        }
+    };
     match pending {
         PendingLeave::Navigate(item) => format!(
-            "Leave the exam and open {}? Your answers will be lost and there is no score.",
-            item.label()
+            "Leave the exam and open {}? {}",
+            item.label(),
+            consequence()
         ),
         PendingLeave::CloseApp => {
-            "Leave the exam and close Exam Forge? Your answers will be lost and there is no score."
-                .to_string()
+            format!("Leave the exam and close Exam Forge? {}", consequence())
         }
-        PendingLeave::FinishExam | PendingLeave::EndPractice => match unanswered {
-            0 => "Finish the exam and see your score? All questions are answered.".to_string(),
-            1 => "Finish the exam and see your score? 1 question is unanswered and earns no \
+        PendingLeave::FinishExam | PendingLeave::EndPractice => finish_text(exam.unanswered()),
+    }
+}
+
+fn finish_text(unanswered: usize) -> String {
+    match unanswered {
+        0 => "Finish the exam and see your score? All questions are answered.".to_string(),
+        1 => "Finish the exam and see your score? 1 question is unanswered and earns no \
                   points."
-                .to_string(),
-            n => format!(
-                "Finish the exam and see your score? {n} questions are unanswered and earn no \
+            .to_string(),
+        n => format!(
+            "Finish the exam and see your score? {n} questions are unanswered and earn no \
                  points."
-            ),
-        },
+        ),
     }
 }
 
@@ -364,7 +389,7 @@ mod tests {
 
     #[test]
     fn finishing_says_how_many_are_unanswered() {
-        let text = |n| confirm_text(PendingLeave::FinishExam, n);
+        let text = finish_text;
         assert!(text(0).contains("All questions are answered"));
         assert!(text(1).contains("1 question is unanswered"));
         assert!(text(7).contains("7 questions are unanswered"));

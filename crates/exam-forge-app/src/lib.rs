@@ -14,6 +14,7 @@
 //! - [`pictures`] lists an exam's pictures and crops them from a page.
 //! - [`practice`] runs a practice session: one question at a time, instant
 //!   feedback and a score at the end.
+//! - [`progress`] continues an unfinished practice or exam.
 //! - [`review`] looks back at a finished attempt, question by question.
 //! - [`state`] holds the navigation state: the side-menu entry, the screen
 //!   shown and the running practice session or exam.
@@ -32,6 +33,7 @@ pub mod pdf;
 pub mod pdf_text;
 pub mod pictures;
 pub mod practice;
+pub mod progress;
 pub mod review;
 pub mod state;
 pub mod ui;

@@ -248,6 +248,21 @@ impl PracticeSession {
         self.checked[self.current]
     }
 
+    /// Whether the question at `index` has been checked.
+    pub fn is_checked_at(&self, index: usize) -> bool {
+        self.checked.get(index).is_some_and(|checked| *checked)
+    }
+
+    /// Brings back a stored answer, which must fit the question at `index`.
+    pub(crate) fn restore(&mut self, index: usize, picked: &[char], checked: bool) {
+        if let (Some(selected), Some(locked)) =
+            (self.selected.get_mut(index), self.checked.get_mut(index))
+        {
+            *selected = picked.iter().copied().collect();
+            *locked = checked;
+        }
+    }
+
     /// Picks or unpicks an option of the current question.
     ///
     /// Ignored after the question was checked or for a letter that is not

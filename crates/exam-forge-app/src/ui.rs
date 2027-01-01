@@ -10,20 +10,20 @@ mod exam;
 mod history;
 mod import;
 mod pictures;
+mod progress;
 mod question;
 mod review;
 mod viewer;
 
-use std::collections::HashMap;
-use std::time::Instant;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, RichText};
 
-use crate::exam_mode::ExamSession;
 use crate::import::ImportState;
-use crate::library::attempts::AttemptSummary;
+use crate::library::attempts::{AttemptMode, AttemptSummary};
 use crate::library::{DamagedExam, ExamId, ExamSummary, Library, StoredExam};
-use crate::practice::{self, PracticeSession, Tally};
+use crate::practice::{self, Tally};
 use crate::state::{APP_NAME, APP_TAGLINE, APP_VERSION, AppState, NavItem, PendingLeave, Screen};
 
 /// Width of the side menu, including margins.
@@ -56,10 +56,20 @@ pub struct ExamForgeApp {
     damaged: Vec<DamagedExam>,
     /// The latest attempt of each exam that has one.
     latest: HashMap<ExamId, AttemptSummary>,
+    /// The exams with an unfinished session.
+    in_progress: HashSet<ExamId>,
     /// The exam shown on the detail screen and used for practice.
     opened: Option<StoredExam>,
     /// The attempts of the opened exam.
     history: history::History,
+    /// The unfinished session of the opened exam.
+    unfinished: progress::UnfinishedEntry,
+    /// A new session that waits for the user to give up the unfinished one.
+    pending_start: Option<AttemptMode>,
+    /// Why the progress of the running session could not be saved.
+    progress_error: Option<String>,
+    /// The time used in the running exam when it was last saved.
+    clock_saved: Duration,
     /// An exam waiting for the user to confirm deletion.
     pending_delete: Option<ExamId>,
     /// A one-line message shown above the library list.
@@ -96,8 +106,13 @@ impl ExamForgeApp {
             exams: Vec::new(),
             damaged: Vec::new(),
             latest: HashMap::new(),
+            in_progress: HashSet::new(),
             opened: None,
             history: history::History::default(),
+            unfinished: progress::UnfinishedEntry::default(),
+            pending_start: None,
+            progress_error: None,
+            clock_saved: Duration::ZERO,
             pending_delete: None,
             status: None,
             import: ImportState::default(),
@@ -137,12 +152,19 @@ impl ExamForgeApp {
                     self.status = Some(err.to_string());
                 }
             }
+            match library.exams_in_progress() {
+                Ok(in_progress) => self.in_progress = in_progress,
+                Err(err) => {
+                    self.in_progress.clear();
+                    self.status = Some(err.to_string());
+                }
+            }
         }
     }
 
     /// Applies a navigation change. When the screen changes, the status
     /// line and any pending delete belong to the old screen and are cleared.
-    /// Finishing a session saves it.
+    /// Finishing a session saves it as an attempt.
     fn update_state(&mut self, change: impl FnOnce(&mut AppState)) {
         let before = self.state.screen();
         change(&mut self.state);
@@ -150,10 +172,16 @@ impl ExamForgeApp {
             self.status = None;
             self.pending_delete = None;
             self.history.pending = None;
+            self.pending_start = None;
             // Only the way from the questions to the results ends an
             // attempt; coming back to the results does not.
             if matches!(before, Screen::Practice | Screen::Exam) {
-                self.save_attempt();
+                if self.state.screen() == Screen::Results {
+                    self.save_attempt();
+                } else {
+                    // The library list marks it as "In progress".
+                    self.refresh();
+                }
             }
             if self.state.screen() == Screen::Results && before != Screen::Review {
                 self.attempts_shown += 1;
@@ -229,9 +257,13 @@ impl ExamForgeApp {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(&exam.title).strong().size(16.0));
-                    if exam.builtin {
+                    let badges = [
+                        (exam.builtin, " Built-in "),
+                        (self.in_progress.contains(&exam.id), " In progress "),
+                    ];
+                    for (_, badge) in badges.into_iter().filter(|(shown, _)| *shown) {
                         ui.label(
-                            RichText::new(" Built-in ")
+                            RichText::new(badge)
                                 .small()
                                 .background_color(ui.visuals().selection.bg_fill)
                                 .color(ui.visuals().selection.stroke.color),
@@ -336,6 +368,7 @@ impl ExamForgeApp {
                 self.compare = compare::CompareState::new(&stored.exam, reviews);
                 self.opened = Some(stored);
                 self.load_history(id);
+                self.load_unfinished();
                 true
             }
             Err(err) => {
@@ -400,41 +433,7 @@ impl ExamForgeApp {
         }
 
         ui.add_space(16.0);
-        let (practise, take_exam) = ui
-            .horizontal(|ui| {
-                let practise = ui
-                    .button(RichText::new("Start practice").size(16.0))
-                    .on_hover_text(
-                        "Answer one question at a time and check each answer right away.",
-                    )
-                    .clicked();
-                let take_exam = ui
-                    .button(RichText::new("Start exam").size(16.0))
-                    .on_hover_text(
-                        "Like the real exam: only the first section, with its time limit, and \
-                         no feedback until the end.",
-                    )
-                    .clicked();
-                (practise, take_exam)
-            })
-            .inner;
-        if practise {
-            match PracticeSession::new(id, exam) {
-                Some(session) => self.update_state(|state| state.start_practice(session)),
-                None => self.status = Some("This exam has no questions.".to_string()),
-            }
-        } else if take_exam {
-            match ExamSession::new(id, exam, Instant::now()) {
-                Some(session) => self.update_state(|state| state.start_exam(session)),
-                None => {
-                    self.status = Some(
-                        "The first section is the real exam, but it has no questions here. You \
-                         can still practise."
-                            .to_string(),
-                    );
-                }
-            }
-        }
+        self.start_ui(ui, id);
         if let Some(status) = &self.status {
             ui.colored_label(ui.visuals().warn_fg_color, status);
         }
@@ -453,11 +452,17 @@ impl ExamForgeApp {
         };
 
         let mut action = None;
+        self.progress_error_ui(ui);
         if let Some(pending) = self.state.pending_leave() {
             let question = match pending {
                 PendingLeave::Navigate(item) => format!(
-                    "Leave this practice and open {}? Your answers will be lost.",
-                    item.label()
+                    "Leave this practice and open {}? {}",
+                    item.label(),
+                    if self.progress_error.is_none() {
+                        "Your progress is saved, so you can continue later."
+                    } else {
+                        "Your progress could not be saved, so your latest answers will be lost."
+                    }
                 ),
                 PendingLeave::EndPractice => {
                     "End the practice now and see your score? Unanswered questions earn no \
@@ -541,11 +546,18 @@ impl ExamForgeApp {
         let Some(action) = action else {
             return;
         };
+        let step = matches!(
+            action,
+            PracticeAction::Toggle(_)
+                | PracticeAction::Check
+                | PracticeAction::Previous
+                | PracticeAction::Next
+        );
         match action {
             PracticeAction::Finish => self.update_state(AppState::finish_practice),
             PracticeAction::EndNow => self.update_state(AppState::request_end_practice),
             PracticeAction::ConfirmLeave => {
-                self.update_state(|state| state.confirm_leave(Instant::now()));
+                self.confirm_leave(Instant::now());
             }
             PracticeAction::CancelLeave => self.update_state(AppState::cancel_leave),
             PracticeAction::Toggle(letter) => {
@@ -568,6 +580,9 @@ impl ExamForgeApp {
                     session.go_next();
                 }
             }
+        }
+        if step {
+            self.save_progress(Instant::now());
         }
     }
 
@@ -658,11 +673,7 @@ impl ExamForgeApp {
         } else if let Some(id) = back_to_exam {
             self.update_state(|state| state.open_exam(id));
         } else if retry {
-            self.update_state(|state| {
-                if !state.restart_practice() {
-                    state.restart_exam(Instant::now());
-                }
-            });
+            self.retry();
         } else if let Some(action) = action {
             self.apply_review(action);
         }
@@ -894,6 +905,7 @@ fn good_color(ui: &egui::Ui) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::practice::PracticeSession;
 
     #[test]
     fn stats_line_leaves_out_unknown_parts() {
@@ -1001,7 +1013,9 @@ mod tests {
     /// or system fonts.
     #[test]
     fn ui_symbols_are_in_default_fonts() {
-        const SOURCES: [(&str, &str); 19] = [
+        const SOURCES: [(&str, &str); 21] = [
+            ("ui/progress.rs", include_str!("ui/progress.rs")),
+            ("progress.rs", include_str!("progress.rs")),
             ("ui.rs", include_str!("ui.rs")),
             ("ui/history.rs", include_str!("ui/history.rs")),
             ("history.rs", include_str!("history.rs")),

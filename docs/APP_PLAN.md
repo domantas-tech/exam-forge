@@ -117,7 +117,7 @@ session, so saved attempts use them too.
   how each question went. Scoring follows TEMPLATE_SPEC §3.7. A question with
   too few options picked counts as unanswered and earns nothing.
 
-Status: built. An exam cannot be paused.
+Status: built. Leaving an exam pauses it (feature 9).
 
 ### 8. History: past attempts per exam
 Every finished practice or exam is saved automatically, so the user can see
@@ -125,8 +125,8 @@ their progress.
 
 - Saved: date, mode, points of the main exam, percent, passed or not, the time
   used (exam mode only) and, per question, its ID, what was picked and how it
-  went. Leaving without finishing saves nothing, and neither does an attempt
-  without a single answer.
+  went. Leaving without finishing adds nothing to the history (see feature
+  9), and neither does an attempt without a single answer.
 - The exam's own page lists the attempts, newest first, with the best and the
   latest result. The library list shows the latest result of each exam.
 - Clicking an attempt opens it in the results and review screens (feature 6).
@@ -139,6 +139,28 @@ their progress.
 - If saving fails, the app says so and still shows the results.
 
 Status: built.
+
+### 9. Continue later
+The user can stop in the middle of a practice or exam and continue later.
+
+- Progress is saved after every answer and every move to another question, so
+  nothing is lost by leaving, closing the app or a crash. During an exam the
+  used time is also saved every 10 seconds.
+- One unfinished session per exam. The exam's page shows "Continue (question
+  12 of 40)" and "Start again", and the library list marks the exam as "In
+  progress".
+- Continuing brings back the mode, the position, every picked option and which
+  questions were checked. The clock of an exam stands still in between.
+- "Start again", or starting the other mode, asks first, because the old
+  progress is lost.
+- If a question was changed in the meantime, only its answer is cleared.
+  Removed questions are skipped. Progress that cannot be read offers a fresh
+  start.
+- Finishing removes the unfinished session and adds one attempt to the history,
+  both or neither.
+
+Status: built for practice and exam mode. "Retry only the questions I got
+wrong" does not exist yet; when it is built, it must be continued the same way.
 
 ## Proposed (to confirm)
 
