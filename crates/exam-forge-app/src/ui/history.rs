@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use eframe::egui::{self, RichText};
 
+use super::progress::UnfinishedEntry;
 use super::{ExamForgeApp, good_color};
 use crate::history::{attempt_line, finished_attempt, result_text, saved_attempt};
 use crate::library::ExamId;
@@ -61,10 +62,20 @@ impl ExamForgeApp {
         let Some((session, mode, seconds)) = self.finished_session() else {
             return;
         };
+        let id = session.exam_id();
         let Some(attempt) = finished_attempt(session, mode, seconds) else {
+            // Nothing to save, and nothing to continue either.
+            let mut deleted = Ok(());
+            if let Ok(library) = &mut self.library {
+                deleted = library.delete_progress(id);
+            }
+            self.refresh();
+            self.load_unfinished();
+            if let Err(err) = deleted {
+                self.status = Some(err.to_string());
+            }
             return;
         };
-        let id = session.exam_id();
         let saved = match (&mut self.library, &self.opened) {
             (Ok(library), Some(opened)) if opened.summary.id == id => library
                 .add_attempt(id, &opened.text, &attempt)
@@ -75,11 +86,19 @@ impl ExamForgeApp {
             Ok(_) => {
                 self.refresh();
                 self.load_history(id);
+                self.load_unfinished();
             }
             Err(err) => {
-                self.status = Some(format!(
-                    "This attempt could not be saved to your history: {err}"
-                ));
+                self.refresh();
+                self.load_unfinished();
+                let mut status = format!("This attempt could not be saved to your history: {err}");
+                if matches!(self.unfinished, UnfinishedEntry::Ready { .. }) {
+                    status.push_str(
+                        "\nYour answers are kept: go back to the exam and click \"Continue\" to \
+                         finish it again.",
+                    );
+                }
+                self.status = Some(status);
             }
         }
     }

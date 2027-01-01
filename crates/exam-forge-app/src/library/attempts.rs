@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use rusqlite::{Connection, OptionalExtension, Row, params, types::Type};
 
-use super::{ExamId, Library, LibraryError, now_unix_seconds};
+use super::{ExamId, Library, LibraryError, now_unix_seconds, progress};
 use crate::practice::{QuestionResult, Tally};
 
 /// Database row ID of an attempt.
@@ -38,14 +38,14 @@ impl AttemptMode {
     }
 
     /// Stored in the database; never change these.
-    fn key(self) -> &'static str {
+    pub(super) fn key(self) -> &'static str {
         match self {
             AttemptMode::Practice => "practice",
             AttemptMode::Exam => "exam",
         }
     }
 
-    fn from_key(key: &str) -> Option<Self> {
+    pub(super) fn from_key(key: &str) -> Option<Self> {
         [AttemptMode::Practice, AttemptMode::Exam]
             .into_iter()
             .find(|mode| mode.key() == key)
@@ -144,7 +144,7 @@ fn result_from_key(key: &str) -> Option<QuestionResult> {
 }
 
 /// Reads a text column that must hold one of a few known words.
-fn known_word<T>(
+pub(super) fn known_word<T>(
     row: &Row<'_>,
     column: usize,
     parse: impl Fn(&str) -> Option<T>,
@@ -187,9 +187,49 @@ pub(super) fn remove_orphans(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "DELETE FROM attempt_answers WHERE attempt_id IN
              (SELECT id FROM attempts WHERE exam_id NOT IN (SELECT id FROM exams));
-         DELETE FROM attempts WHERE exam_id NOT IN (SELECT id FROM exams);
-         DELETE FROM attempt_texts WHERE id NOT IN (SELECT text_id FROM attempts);",
+         DELETE FROM attempts WHERE exam_id NOT IN (SELECT id FROM exams);",
+    )?;
+    remove_unused_texts(conn)
+}
+
+/// Removes exam texts that neither an attempt nor an unfinished session
+/// uses.
+pub(super) fn remove_unused_texts(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "DELETE FROM attempt_texts WHERE id NOT IN (SELECT text_id FROM attempts)
+             AND id NOT IN (SELECT text_id FROM progress);",
     )
+}
+
+/// The ID of the stored copy of an exam text, adding the copy if needed.
+pub(super) fn text_id(
+    conn: &Connection,
+    exam: ExamId,
+    eff_text: &str,
+) -> Result<i64, LibraryError> {
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM exams WHERE id = ?1)",
+        params![exam],
+        |row| row.get(0),
+    )?;
+    if !exists {
+        return Err(LibraryError::NotFound(exam));
+    }
+    let found = conn
+        .query_row(
+            "SELECT id FROM attempt_texts WHERE exam_id = ?1 AND eff_text = ?2",
+            params![exam, eff_text],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(id) = found {
+        return Ok(id);
+    }
+    conn.execute(
+        "INSERT INTO attempt_texts (exam_id, eff_text) VALUES (?1, ?2)",
+        params![exam, eff_text],
+    )?;
+    Ok(conn.last_insert_rowid())
 }
 
 /// Deletes every attempt of an exam.
@@ -200,16 +240,13 @@ pub(super) fn delete_all(conn: &Connection, exam: ExamId) -> rusqlite::Result<()
         params![exam],
     )?;
     conn.execute("DELETE FROM attempts WHERE exam_id = ?1", params![exam])?;
-    conn.execute(
-        "DELETE FROM attempt_texts WHERE exam_id = ?1",
-        params![exam],
-    )?;
-    Ok(())
+    remove_unused_texts(conn)
 }
 
 impl Library {
-    /// Stores a finished attempt, all of it or nothing. `eff_text` is the
-    /// exam text the attempt was taken with.
+    /// Stores a finished attempt and removes the unfinished session it
+    /// completes, all of it or nothing. `eff_text` is the exam text the
+    /// attempt was taken with.
     pub fn add_attempt(
         &mut self,
         exam: ExamId,
@@ -217,31 +254,7 @@ impl Library {
         attempt: &NewAttempt,
     ) -> Result<AttemptId, LibraryError> {
         let tx = self.conn.transaction()?;
-        let exists: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM exams WHERE id = ?1)",
-            params![exam],
-            |row| row.get(0),
-        )?;
-        if !exists {
-            return Err(LibraryError::NotFound(exam));
-        }
-        let text_id: Option<i64> = tx
-            .query_row(
-                "SELECT id FROM attempt_texts WHERE exam_id = ?1 AND eff_text = ?2",
-                params![exam, eff_text],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let text_id = match text_id {
-            Some(id) => id,
-            None => {
-                tx.execute(
-                    "INSERT INTO attempt_texts (exam_id, eff_text) VALUES (?1, ?2)",
-                    params![exam, eff_text],
-                )?;
-                tx.last_insert_rowid()
-            }
-        };
+        let text_id = text_id(&tx, exam, eff_text)?;
         tx.execute(
             "INSERT INTO attempts (exam_id, text_id, finished_at, mode, earned_points, \
              total_points, passed, seconds_used) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -270,6 +283,8 @@ impl Library {
                 ],
             )?;
         }
+        progress::delete(&tx, exam)?;
+        remove_unused_texts(&tx)?;
         tx.commit()?;
         Ok(id)
     }

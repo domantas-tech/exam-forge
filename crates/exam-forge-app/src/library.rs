@@ -10,11 +10,13 @@
 //! listed first. Built-in exams cannot be deleted; built-in rows that no
 //! longer ship with the app are removed when the library is opened.
 //!
-//! Finished attempts are stored by the [`attempts`] submodule.
+//! Finished attempts are stored by the [`attempts`] submodule, unfinished
+//! ones by [`progress`].
 //!
 //! This module has no GUI dependencies and is unit-tested directly.
 
 pub mod attempts;
+pub mod progress;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -44,7 +46,7 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const BUILTIN_FLAG_SQL: &str = "(builtin IS NOT 0)";
 
 /// Current database schema version, stored in `PRAGMA user_version`.
-const SCHEMA_VERSION: i32 = 4;
+const SCHEMA_VERSION: i32 = 5;
 
 /// File name of the library database inside the data folder.
 const DB_FILE_NAME: &str = "library.sqlite3";
@@ -174,6 +176,23 @@ impl fmt::Display for LibraryError {
                  version {version}). Update the app to open it."
             ),
         }
+    }
+}
+
+impl LibraryError {
+    /// Whether a stored value itself is wrong. Any other failure, such as a
+    /// locked database, may go away.
+    pub fn is_damaged_value(&self) -> bool {
+        use rusqlite::Error;
+        matches!(
+            self,
+            LibraryError::Db(
+                Error::FromSqlConversionFailure(..)
+                    | Error::InvalidColumnType(..)
+                    | Error::IntegralValueOutOfRange(..)
+                    | Error::Utf8Error(..)
+            )
+        )
     }
 }
 
@@ -316,6 +335,10 @@ impl Library {
 
     fn from_connection(conn: Connection, path: Option<PathBuf>) -> Result<Self, LibraryError> {
         conn.busy_timeout(BUSY_TIMEOUT)?;
+        // Write-ahead logging makes the frequent saves of unfinished sessions
+        // fast. Where it is not possible, everything still works, only slower.
+        let _mode: rusqlite::Result<String> =
+            conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0));
         let mut library = Library { conn, path };
         library.migrate()?;
         library.seed_builtins()?;
@@ -435,6 +458,7 @@ impl Library {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM pictures WHERE exam_id = ?1", params![id])?;
         tx.execute("DELETE FROM reviews WHERE exam_id = ?1", params![id])?;
+        progress::delete(&tx, id)?;
         attempts::delete_all(&tx, id)?;
         tx.execute("DELETE FROM exams WHERE id = ?1", params![id])?;
         tx.commit()?;
@@ -666,6 +690,26 @@ impl Library {
                 );",
             )?;
         }
+        if version < 5 {
+            // The unfinished session of an exam, at most one.
+            tx.execute_batch(
+                "CREATE TABLE progress (
+                    exam_id INTEGER PRIMARY KEY REFERENCES exams (id) ON DELETE CASCADE,
+                    text_id INTEGER NOT NULL REFERENCES attempt_texts (id),
+                    mode TEXT NOT NULL,
+                    position INTEGER NOT NULL,
+                    millis_used INTEGER
+                );
+                CREATE TABLE progress_answers (
+                    exam_id INTEGER NOT NULL REFERENCES exams (id) ON DELETE CASCADE,
+                    position INTEGER NOT NULL,
+                    question_id TEXT NOT NULL,
+                    picked TEXT NOT NULL,
+                    checked INTEGER NOT NULL,
+                    PRIMARY KEY (exam_id, position)
+                );",
+            )?;
+        }
         tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
         tx.commit()?;
         Ok(())
@@ -730,6 +774,7 @@ impl Library {
             "DELETE FROM pictures WHERE exam_id NOT IN (SELECT id FROM exams);
              DELETE FROM reviews WHERE exam_id NOT IN (SELECT id FROM exams);",
         )?;
+        progress::remove_orphans(&tx)?;
         attempts::remove_orphans(&tx)?;
         tx.commit()?;
         Ok(())
@@ -917,7 +962,7 @@ mod tests {
 
     /// The schema exactly as older app versions created it, step by step.
     /// Released versions wrote these, so never change them.
-    const OLD_SCHEMAS: [&str; 3] = [
+    const OLD_SCHEMAS: [&str; 4] = [
         "CREATE TABLE exams (id INTEGER PRIMARY KEY, builtin_key TEXT UNIQUE,
              title TEXT NOT NULL, source TEXT, description TEXT,
              question_count INTEGER NOT NULL, time_limit_minutes INTEGER,
@@ -932,12 +977,31 @@ mod tests {
              question_id TEXT NOT NULL, checked INTEGER NOT NULL DEFAULT 0,
              pdf_name TEXT, page INTEGER, PRIMARY KEY (exam_id, question_id));
          INSERT INTO reviews VALUES (7, '1', 1, 'exam.pdf', 3);",
+        "CREATE TABLE attempt_texts (id INTEGER PRIMARY KEY,
+             exam_id INTEGER NOT NULL REFERENCES exams (id) ON DELETE CASCADE,
+             eff_text TEXT NOT NULL);
+         CREATE TABLE attempts (id INTEGER PRIMARY KEY,
+             exam_id INTEGER NOT NULL REFERENCES exams (id) ON DELETE CASCADE,
+             text_id INTEGER NOT NULL REFERENCES attempt_texts (id),
+             finished_at INTEGER NOT NULL, mode TEXT NOT NULL,
+             earned_points INTEGER NOT NULL, total_points INTEGER NOT NULL,
+             passed INTEGER, seconds_used INTEGER);
+         CREATE INDEX attempts_by_exam ON attempts (exam_id, finished_at);
+         CREATE TABLE attempt_answers (
+             attempt_id INTEGER NOT NULL REFERENCES attempts (id) ON DELETE CASCADE,
+             position INTEGER NOT NULL, question_id TEXT NOT NULL,
+             picked TEXT NOT NULL, result TEXT NOT NULL,
+             PRIMARY KEY (attempt_id, position));
+         INSERT INTO attempt_texts VALUES (4, 7, 'old text');
+         INSERT INTO attempts VALUES (9, 7, 4, 50, 'exam', 1, 2, 0, 65);
+         INSERT INTO attempt_answers VALUES (9, 0, '1', 'b', 'incorrect');",
     ];
 
     #[test]
     fn every_older_version_is_upgraded_and_keeps_its_data() {
         use crate::practice::QuestionResult;
         use attempts::{AttemptAnswer, AttemptMode, NewAttempt};
+        use progress::Progress;
 
         assert_eq!(
             OLD_SCHEMAS.len() + 1,
@@ -980,7 +1044,24 @@ mod tests {
             }
 
             lib.set_picture(7, "images/b.png", b"1").unwrap();
-            assert!(lib.attempts(7).unwrap().is_empty());
+            let old = lib.attempts(7).unwrap();
+            let old_attempts = old.len();
+            assert_eq!(old_attempts, usize::from(version >= 4), "{version}");
+            if let Some(old) = old.first() {
+                let old = lib.attempt(old.id).unwrap().unwrap();
+                assert_eq!(old.eff_text, "old text");
+                assert_eq!(old.summary.seconds_used, Some(65));
+                assert_eq!(old.answers[0].picked, ['b']);
+            }
+            assert_eq!(lib.progress(7).unwrap(), None);
+            let progress = Progress {
+                mode: AttemptMode::Practice,
+                position: 0,
+                used: None,
+                answers: Vec::new(),
+            };
+            lib.save_progress(7, VALID_MINIMAL, &progress).unwrap();
+            assert!(lib.progress(7).unwrap().is_some());
             let attempt = NewAttempt {
                 mode: AttemptMode::Practice,
                 earned_points: 1,
@@ -996,7 +1077,7 @@ mod tests {
             lib.add_attempt(7, VALID_MINIMAL, &attempt).unwrap();
             drop(lib);
             let lib = Library::open(&path).unwrap();
-            assert_eq!(lib.attempts(7).unwrap().len(), 1);
+            assert_eq!(lib.attempts(7).unwrap().len(), old_attempts + 1);
         }
     }
 

@@ -12,7 +12,10 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use crate::library::ExamId;
+use crate::library::attempts::AttemptMode;
+use crate::library::progress::Progress;
 use crate::practice::PracticeSession;
+use crate::progress::snapshot;
 
 /// The remaining time stands out from here on.
 const TIME_SHORT: Duration = Duration::from_secs(5 * 60);
@@ -25,7 +28,10 @@ pub struct ExamSession {
     /// Its answers are locked when the exam is finished, not before.
     session: PracticeSession,
     limit: Option<Duration>,
+    /// When the clock was last started.
     started: Instant,
+    /// The time used before that, when the exam was left and continued.
+    used_before: Duration,
     /// The time used, once the exam is finished.
     used: Option<Duration>,
 }
@@ -35,20 +41,43 @@ impl ExamSession {
     /// (TEMPLATE_SPEC §3.3). Returns `None` if that section has no
     /// questions.
     pub fn new(exam_id: ExamId, exam: &eff::Exam, now: Instant) -> Option<Self> {
-        Some(ExamSession {
-            session: PracticeSession::first_section(exam_id, exam)?,
+        let session = PracticeSession::first_section(exam_id, exam)?;
+        Some(Self::resumed(session, exam, Duration::ZERO, now))
+    }
+
+    /// Continues an exam that was left after `used`. `session` holds the
+    /// first section with the answers so far, none of them checked.
+    pub(crate) fn resumed(
+        session: PracticeSession,
+        exam: &eff::Exam,
+        used: Duration,
+        now: Instant,
+    ) -> Self {
+        ExamSession {
+            session,
             limit: exam
                 .time_limit_minutes
                 .map(|minutes| Duration::from_secs(u64::from(minutes) * 60)),
             started: now,
+            used_before: used,
             used: None,
-        })
+        }
+    }
+
+    /// How far the exam got, to continue it later.
+    pub fn progress(&self, now: Instant) -> Progress {
+        snapshot(&self.session, AttemptMode::Exam, Some(self.elapsed(now)))
+    }
+
+    pub fn exam_id(&self) -> ExamId {
+        self.session.exam_id()
     }
 
     /// Clears every answer and starts the clock again.
     pub fn restart(&mut self, now: Instant) {
         self.session.restart();
         self.started = now;
+        self.used_before = Duration::ZERO;
         self.used = None;
     }
 
@@ -126,7 +155,9 @@ impl ExamSession {
     /// time limit.
     pub fn elapsed(&self, now: Instant) -> Duration {
         self.used.unwrap_or_else(|| {
-            let elapsed = now.saturating_duration_since(self.started);
+            let elapsed = self
+                .used_before
+                .saturating_add(now.saturating_duration_since(self.started));
             self.limit.map_or(elapsed, |limit| elapsed.min(limit))
         })
     }
