@@ -12,6 +12,7 @@
 use std::collections::BTreeSet;
 
 use crate::library::ExamId;
+use crate::library::attempts::AttemptMode;
 
 /// How one question went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,7 +41,7 @@ pub struct Tally {
 }
 
 impl Tally {
-    fn add(&mut self, points: u32, result: QuestionResult) {
+    pub(crate) fn add(&mut self, points: u32, result: QuestionResult) {
         let points = u64::from(points);
         self.total_points = self.total_points.saturating_add(points);
         self.total += 1;
@@ -133,15 +134,51 @@ pub struct PracticeSession {
     current: usize,
     selected: Vec<BTreeSet<char>>,
     checked: Vec<bool>,
+    /// Whether these are only questions that went wrong before.
+    mistakes: bool,
 }
 
 impl PracticeSession {
     /// Starts a session over every question of `exam`, in file order.
     /// Returns `None` if the exam has no questions.
     pub fn new(exam_id: ExamId, exam: &eff::Exam) -> Option<Self> {
+        Self::over(exam_id, exam, &exam.sections)
+    }
+
+    /// Starts a session over only the questions with these IDs, in file
+    /// order, to practise mistakes. Without a pass mark, because it is not
+    /// the whole exam. IDs that are not in the exam are skipped; returns
+    /// `None` if none is left.
+    pub fn mistakes(exam_id: ExamId, exam: &eff::Exam, ids: &[String]) -> Option<Self> {
+        let mut sections = exam.sections.clone();
+        for section in &mut sections {
+            section.questions.retain(|q| ids.contains(&q.id));
+        }
+        let mut session = Self::over(exam_id, exam, &sections)?;
+        session.pass_percent = None;
+        session.mistakes = true;
+        Some(session)
+    }
+
+    /// Practice, or practising mistakes.
+    pub fn mode(&self) -> AttemptMode {
+        if self.mistakes {
+            AttemptMode::Mistakes
+        } else {
+            AttemptMode::Practice
+        }
+    }
+
+    /// Starts a session over the first section only, which is the "real"
+    /// exam (TEMPLATE_SPEC §3.3). Returns `None` if it has no questions.
+    pub(crate) fn first_section(exam_id: ExamId, exam: &eff::Exam) -> Option<Self> {
+        Self::over(exam_id, exam, exam.sections.get(..1)?)
+    }
+
+    fn over(exam_id: ExamId, exam: &eff::Exam, sections: &[eff::Section]) -> Option<Self> {
         let mut questions = Vec::new();
         let mut question_sections = Vec::new();
-        for (index, section) in exam.sections.iter().enumerate() {
+        for (index, section) in sections.iter().enumerate() {
             for question in &section.questions {
                 questions.push(question.clone());
                 question_sections.push(index);
@@ -155,12 +192,13 @@ impl PracticeSession {
             exam_id,
             title: exam.title.clone(),
             pass_percent: exam.pass_percent,
-            sections: exam.sections.iter().map(section_title).collect(),
+            sections: sections.iter().map(section_title).collect(),
             questions,
             question_sections,
             current: 0,
             selected: vec![BTreeSet::new(); len],
             checked: vec![false; len],
+            mistakes: false,
         })
     }
 
@@ -228,9 +266,29 @@ impl PracticeSession {
         &self.selected[self.current]
     }
 
+    /// Options picked for the question at `index`, checked or not.
+    pub fn selection_of(&self, index: usize) -> Option<&BTreeSet<char>> {
+        self.selected.get(index)
+    }
+
     /// Whether the current question has been checked.
     pub fn is_checked(&self) -> bool {
         self.checked[self.current]
+    }
+
+    /// Whether the question at `index` has been checked.
+    pub fn is_checked_at(&self, index: usize) -> bool {
+        self.checked.get(index).is_some_and(|checked| *checked)
+    }
+
+    /// Brings back a stored answer, which must fit the question at `index`.
+    pub(crate) fn restore(&mut self, index: usize, picked: &[char], checked: bool) {
+        if let (Some(selected), Some(locked)) =
+            (self.selected.get_mut(index), self.checked.get_mut(index))
+        {
+            *selected = picked.iter().copied().collect();
+            *locked = checked;
+        }
     }
 
     /// Picks or unpicks an option of the current question.
@@ -261,7 +319,26 @@ impl PracticeSession {
     /// Whether "Check" is allowed: not yet checked, and exactly as many
     /// options picked as the question asks for.
     pub fn can_check(&self) -> bool {
-        !self.is_checked() && self.selection().len() == self.current_question().select_count()
+        !self.is_checked() && self.is_complete(self.current)
+    }
+
+    /// Whether the question at `index` has exactly as many options picked
+    /// as it asks for.
+    pub fn is_complete(&self, index: usize) -> bool {
+        match (self.questions.get(index), self.selected.get(index)) {
+            (Some(question), Some(selected)) => selected.len() == question.select_count(),
+            _ => false,
+        }
+    }
+
+    /// Locks every complete answer at once. Questions with too few options
+    /// picked stay unanswered.
+    pub(crate) fn check_all(&mut self) {
+        for index in 0..self.len() {
+            if self.is_complete(index) {
+                self.checked[index] = true;
+            }
+        }
     }
 
     /// Locks the current answer. Returns whether it is correct, or `None`
@@ -320,6 +397,13 @@ impl PracticeSession {
             true
         } else {
             false
+        }
+    }
+
+    /// Goes to the question at `index`. Ignored if there is none.
+    pub(crate) fn go_to(&mut self, index: usize) {
+        if index < self.questions.len() {
+            self.current = index;
         }
     }
 

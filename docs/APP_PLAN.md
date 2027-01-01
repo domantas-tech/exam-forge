@@ -84,6 +84,104 @@ Instant-feedback practice over all questions of an exam, in file order.
   went. Scoring follows TEMPLATE_SPEC §3.7 (exact set only, no partial
   credit; unchecked questions earn nothing). "Retry" starts again.
 
+### 6. Results: per-question review
+Look back at the answers from the results screen, after practice and after
+exam mode alike.
+
+- Every question in the results can be clicked and opens a read-only review:
+  the question with its tables and pictures, what the user picked, the correct
+  answer and the explanation, in the same colours as practice after "Check".
+  Unanswered questions say "Not answered".
+- "Previous", "Next" and "Back to results". Going back keeps the results as
+  they were.
+- "Only wrong and unanswered" limits both the list and Previous / Next. If
+  everything was right, the app says so.
+
+Status: built. The screens show a finished attempt and do not need a running
+session, so saved attempts use them too.
+
+### 7. Exam mode
+"Start exam" on the exam's own page simulates the real exam.
+
+- Only the first section, which is the real exam (TEMPLATE_SPEC §3.3). Other
+  sections stay practice only.
+- Free movement between questions, also through a list of question numbers
+  that shows which ones are answered. Answers can be changed until the end,
+  and nothing shows whether they are right.
+- The remaining time (`time_limit_minutes`) is always visible and stands out
+  in the last 5 minutes. At zero the exam ends by itself and is scored.
+  Without a time limit, the elapsed time is shown instead.
+- "Finish exam" asks first and says how many questions are unanswered.
+  Leaving the exam or closing the app asks first too.
+- The results show points, percent, passed or not passed, the time used and
+  how each question went. Scoring follows TEMPLATE_SPEC §3.7. A question with
+  too few options picked counts as unanswered and earns nothing.
+
+Status: built. Leaving an exam pauses it (feature 9).
+
+### 8. History: past attempts per exam
+Every finished practice or exam is saved automatically, so the user can see
+their progress.
+
+- Saved: date, mode, points of the main exam, percent, passed or not, the time
+  used (exam mode only) and, per question, its ID, what was picked and how it
+  went. Leaving without finishing adds nothing to the history (see feature
+  9), and neither does an attempt without a single answer.
+- The exam's own page lists the attempts, newest first, with the best and the
+  latest result. The library list shows the latest result of each exam.
+  Practising mistakes (feature 10) is listed but is never the best or latest
+  result.
+- Clicking an attempt opens it in the results and review screens (feature 6).
+- One attempt or all attempts of an exam can be deleted; both ask first.
+  Deleting an exam deletes its attempts. The built-in exam keeps its attempts
+  when an app update changes its text.
+- An attempt keeps the exam text it was taken with, once per version of the
+  text. Old attempts show their questions and score as they were, and the
+  review says when a question was changed or removed since then.
+- If saving fails, the app says so and still shows the results.
+
+Status: built.
+
+### 9. Continue later
+The user can stop in the middle of a practice or exam and continue later.
+
+- Progress is saved after every answer and every move to another question, so
+  nothing is lost by leaving, closing the app or a crash. During an exam the
+  used time is also saved every 10 seconds.
+- One unfinished session per exam. The exam's page shows "Continue (question
+  12 of 40)" and "Start again", and the library list marks the exam as "In
+  progress".
+- Continuing brings back the mode, the position, every picked option and which
+  questions were checked. The clock of an exam stands still in between.
+- "Start again", or starting another mode, asks first, because the old
+  progress is lost. So does "Retry" when the finished attempt could not be
+  saved to the history.
+- If a question was changed in the meantime, only its answer is cleared.
+  Removed questions are skipped. Damaged progress offers a fresh start.
+  If the library only fails for the moment, the app offers to try again and
+  asks before replacing anything.
+- Finishing removes the unfinished session and adds one attempt to the history,
+  both or neither.
+
+Status: built for practice, exam mode and practising mistakes.
+
+### 10. Practise my mistakes
+Practise only the questions that went wrong.
+
+- On the results screen, also for an old attempt: the wrong and unanswered
+  questions of that attempt.
+- On the exam's page: every question whose most recent answer, over all saved
+  attempts, was wrong. Unanswered questions do not count here. A right answer
+  removes a question from the list, and a wrong one brings it back. The list is
+  worked out from the history, not stored.
+- It works like practice and shows the questions' original numbers. Without
+  mistakes, the button is not clickable and says why.
+- The results show how many mistakes were fixed, without passed or not passed.
+  The attempt is saved in the history as "Mistakes".
+- Questions that are no longer in the exam are skipped.
+
+Status: built.
+
 ## Proposed (to confirm)
 
 - **Automatic source check (extends feature 3):** the user attaches the
@@ -98,16 +196,12 @@ Instant-feedback practice over all questions of an exam, in file order.
   Limits: scanned (image-only) PDFs have no text to compare against, and
   text inside diagrams can't be checked.
 
-- **More practice modes (extends feature 5):** Exam mode (timed, no
-  feedback until the end, uses `time_limit_minutes` / `pass_percent`) and
-  Review mode (go through answers and explanations).
+- **Review mode (extends feature 5):** go through answers and explanations.
 - **Section choice:** main exam, additional questions, or all; optional
   shuffling of question order (option order stays fixed, because options
   like "i and iv" depend on it).
-- **Results (extends feature 5):** per-question review from the score
-  screen, breakdown by learning objective and K-level when present.
-- **History:** past attempts per exam, plus "retry only the questions I got
-  wrong".
+- **Results (extends feature 6):** breakdown by learning objective and
+  K-level when present.
 - **Library (extends feature 4):** rename and re-import exams.
 
 ## Open technical decisions
